@@ -1,0 +1,281 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"log"
+	"os"
+	"path/filepath"
+)
+
+// Config 是閒置時自主活動的設定，存在 %APPDATA%\Pets\config.json。
+type Config struct {
+	// Size 是桌寵寬度（px，200~800），高度依比例；0 = 預設 400。
+	Size int `json:"size"`
+	// Autonomous 為 false 時只原地播待機動畫。
+	Autonomous bool `json:"autonomous"`
+	// Rest：兩次自主動作之間發呆的秒數，在 min~max 之間隨機。
+	Rest Rest `json:"rest"`
+	// Weights 是發呆完要做動作時，轉身、走路的相對機率；其他分類的比重寫在 Categories。
+	Weights Weights `json:"weights"`
+	// Turn 是轉身動畫，播完會換方向。
+	Turn []string `json:"turn"`
+	// Moves 是走路動畫與距離。
+	Moves Moves `json:"moves"`
+	// Categories 是原地動作的分類，發呆完依比重抽一類，再從裡面隨機抽一段。
+	Categories []Category `json:"categories"`
+	// States 是插件回報 working／waiting／done／failed 時播的動畫；
+	// working／waiting 有多段時一段播完接下一段，只有一段就循環。
+	States map[State][]string `json:"states"`
+	// Sleep 是右鍵「睡覺」：先播 start，再循環 loop，叫醒時播 end；loop 留空就沒有睡覺。
+	Sleep Sleep `json:"sleep"`
+	// Clicks 是左鍵點擊角色時隨機播放的反應；留空則不反應。
+	Clicks []string `json:"clicks"`
+	// ClickSound：點一下角色時播放音效；ClickVolume 是音量 0~1。
+	ClickSound  bool    `json:"clickSound"`
+	ClickVolume float64 `json:"clickVolume"`
+	// Physics 是拖曳甩拋的物理參數。
+	Physics Physics `json:"physics"`
+	// Impacts 是甩出去撞到螢幕邊緣時播的動畫；留空則不播。
+	Impacts []string `json:"impacts"`
+	// Usage 是 Paseo 額度泡泡："manual" 只在右鍵「顯示額度」後顯示一陣子、"always" 常駐。
+	Usage string `json:"usage"`
+	// Balance 是額度動畫，依已用百分比分檔（從幾乎沒用到用完）；最後一段只在用完時播。留空則不播。
+	Balance []string `json:"balance"`
+	// BalanceEvery：額度檔位沒變時，每隔幾秒重播一次；0 表示只在檔位改變時播。
+	BalanceEvery int `json:"balanceEvery"`
+	// Chat 是碎碎念與對話。
+	Chat Chat `json:"chat"`
+}
+
+// Chat：模型用命令列呼叫，提示從 stdin 送入、回覆從 stdout 讀；參數裡的 {system} 會換成系統提示。
+type Chat struct {
+	Command     []string `json:"command"`     // 呼叫模型的命令
+	Persona     string   `json:"persona"`     // 人設：它是誰、用什麼口吻說話
+	Murmur      bool     `json:"murmur"`      // 依週期自己碎碎念
+	MurmurMin   float64  `json:"murmurMin"`   // 自動碎碎念的間隔（分鐘），在 min~max 之間隨機
+	MurmurMax   float64  `json:"murmurMax"`   //
+	History     int      `json:"history"`     // 帶給模型的最近對話輪數；0 不帶
+	Stickers    bool     `json:"stickers"`    // 回話可配一張 %APPDATA%\Pets\stickers 裡的圖
+	Speak       bool     `json:"speak"`       // 念出對話回覆與手動碎碎念
+	SpeakMurmur bool     `json:"speakMurmur"` // 自動碎碎念也念
+	Voice       string   `json:"voice"`       // 系統語音名稱；空的就挑第一個繁中（其次中文）語音
+	Volume      float64  `json:"volume"`      // 音量 0~1
+	Talks       []string `json:"talks"`       // 說話時隨機播的動畫
+}
+
+// Physics：速度單位 px/s，重力 px/s²。
+type Physics struct {
+	Throw          bool    `json:"throw"`          // 放開時有速度就甩出去；關閉則放哪停哪
+	Gravity        float64 `json:"gravity"`        // 甩出後的重力
+	Restitution    float64 `json:"restitution"`    // 撞邊反彈保留的速度比例 0~1
+	GroundFriction float64 `json:"groundFriction"` // 落地後水平速度衰減，越大停得越快
+	CeilingBounce  bool    `json:"ceilingBounce"`  // 撞到螢幕上緣是否反彈
+	ThrowPower     float64 `json:"throwPower"`     // 甩出速度倍率
+	Squash         bool    `json:"squash"`         // 撞擊時壓扁回彈
+}
+
+type Rest struct {
+	Min float64 `json:"min"`
+	Max float64 `json:"max"`
+}
+
+type Weights struct {
+	Turn int `json:"turn"`
+	Move int `json:"move"`
+}
+
+// Category：NoMirror 的動畫有文字，角色面向右（畫面翻轉）時不抽。
+type Category struct {
+	ID       string   `json:"id"`
+	Weight   int      `json:"weight"`
+	NoMirror bool     `json:"noMirror,omitempty"`
+	Actions  []string `json:"actions"`
+}
+
+type Sleep struct {
+	Start []string `json:"start"`
+	Loop  []string `json:"loop"`
+	End   []string `json:"end"`
+}
+
+type Moves struct {
+	Default MoveParams   `json:"default"`
+	Actions []MoveAction `json:"actions"`
+}
+
+// MoveParams：距離以像素計；leadSec/tailSec 是動畫開頭、結尾原地不動的秒數。
+type MoveParams struct {
+	MinDist float64 `json:"minDist"`
+	MaxDist float64 `json:"maxDist"`
+	Margin  float64 `json:"margin"`
+	LeadSec float64 `json:"leadSec"`
+	TailSec float64 `json:"tailSec"`
+}
+
+// MoveAction 的參數沒寫就用 Moves.Default。
+type MoveAction struct {
+	Clip    string   `json:"clip"`
+	MinDist *float64 `json:"minDist,omitempty"`
+	MaxDist *float64 `json:"maxDist,omitempty"`
+	Margin  *float64 `json:"margin,omitempty"`
+	LeadSec *float64 `json:"leadSec,omitempty"`
+	TailSec *float64 `json:"tailSec,omitempty"`
+}
+
+func (a MoveAction) params(d MoveParams) MoveParams {
+	set := func(dst *float64, v *float64) {
+		if v != nil {
+			*dst = *v
+		}
+	}
+	set(&d.MinDist, a.MinDist)
+	set(&d.MaxDist, a.MaxDist)
+	set(&d.Margin, a.Margin)
+	set(&d.LeadSec, a.LeadSec)
+	set(&d.TailSec, a.TailSec)
+	if d.MinDist > d.MaxDist {
+		d.MinDist, d.MaxDist = d.MaxDist, d.MinDist
+	}
+	return d
+}
+
+func defaultConfig() Config {
+	f := func(v float64) *float64 { return &v }
+	// 動畫名稱就是檔名（不含副檔名），與 dsh-pet 的素材同名。
+	return Config{
+		Size:       defaultSize,
+		Autonomous: true,
+		Rest:       Rest{Min: 10, Max: 30},
+		Weights:    Weights{Turn: 10, Move: 20},
+		Turn:       []string{"东张西望"},
+		Moves: Moves{
+			Default: MoveParams{MinDist: 50, MaxDist: 200, Margin: 20, LeadSec: 2, TailSec: 2},
+			Actions: []MoveAction{
+				{Clip: "螃蟹走路"},
+				{Clip: "原地漂浮踏步", MinDist: f(30), MaxDist: f(100)},
+				{Clip: "原地左转奔跑", MinDist: f(100), MaxDist: f(270), LeadSec: f(1.75), TailSec: f(4.8)},
+			},
+		},
+		// 比重與 dsh-pet 相同。
+		Categories: []Category{
+			{ID: "小动作", Weight: 20, Actions: []string{
+				"悠闲哼歌", "超大伸懒腰", "原地敲击桌面互动", "原地重力下蹲压缩", "哈欠连天",
+				"原地小憩沉眠", "女仆屈膝礼仪", "被吓一跳", "小幅度原地360度旋转展示",
+				"偷吃零食被抓住", "用鲸鱼尾巴拍打地面", "打瞌睡被惊醒", "照镜子", "整体换装试色",
+				"轻快记录", "写代码", "摇扇纳凉", "晨间刷牙", "开心小跑", "侧身急躁跑"}},
+			{ID: "玩耍", Weight: 20, Actions: []string{
+				"原地专心玩魔方", "原地蹲下玩玩具汽车", "鲸鱼吐泡泡特效", "原地跳跃抓碎头顶物品",
+				"玩游戏气急败坏", "玩水枪", "小提琴演奏", "蓝鲸现世", "优雅女仆舞", "轻快摇摆舞",
+				"可爱宅舞", "吹气球", "动物环绕", "放风筝", "拆礼物", "变鸽子", "扑克魔术",
+				"抽陀螺", "吹笛子", "蝴蝶蜜蜂环绕头顶开花", "撸猫", "凭空生花", "骑木马",
+				"三球抛接", "踢毽子", "下五子棋", "荡秋千"}},
+			{ID: "吃什么", Weight: 16, Actions: []string{
+				"吃白饭", "大口吃零食", "吃Token", "吃早餐", "吃午餐", "吃晚餐", "吃冰淇淋融化",
+				"吃大闸蟹", "吃糖葫芦", "吃长寿面", "吃西瓜", "涮火锅", "吃饭-碗饭", "吃饭团", "期待开饭"}},
+			{ID: "时节", Weight: 14, Actions: []string{
+				"被落叶淹没", "中秋赏月吃月饼", "堆雪人", "放烟花", "吃粽子", "吃年糕", "吃青团",
+				"吃腊八粥", "吃重阳糕", "收红包", "写福字", "穿针乞巧", "舞狮头", "讨糖南瓜灯",
+				"插茱萸赏菊", "放河灯", "萌化小幽灵", "装点圣诞树", "放孔明灯", "吃汤圆", "吃饺子"}},
+			{ID: "文字", Weight: 10, NoMirror: true, Actions: []string{"是啊,吃什么", "深度思考碎碎念"}},
+		},
+		States: map[State][]string{
+			Working: {"工作状态-思考冒泡", "工作状态-忙碌点按", "工作状态-清点归档"},
+			Waiting: {"工作状态-原地踱步张望"},
+			Done:    {"工作状态-雀跃庆祝"},
+			Failed:  {"工作状态-垂头叹气冒汗"},
+		},
+		Sleep:  Sleep{Start: []string{"睡觉-开始"}, Loop: []string{"睡觉-循环"}, End: []string{"睡觉-起来"}},
+		Clicks: []string{"点击回应-开心跃动", "点击回应-害羞惊讶", "点击回应-傲娇生气", "点击回应-挠痒咯咯笑", "点击回应-元气挥手"},
+		// 與 dsh-pet 相同：音量 0.5。
+		ClickSound:  true,
+		ClickVolume: 0.5,
+		Physics: Physics{
+			Throw: true, Gravity: 1400, Restitution: 0.78, GroundFriction: 2.5,
+			CeilingBounce: true, ThrowPower: 1, Squash: true,
+		},
+		Impacts: []string{"碰撞回应-眩晕扶额"},
+		Usage:   UsageManual,
+		Balance: []string{"余额-钱袋满溢", "余额-金袋叮当", "余额-钱袋如常", "余额-数金皱眉", "余额-袋空如洗", "余额-分文不剩"},
+		// 與 dsh-pet 預設相同：30 分鐘。
+		BalanceEvery: 1800,
+		Chat: Chat{
+			// 預設用本機已登入的 Claude Code；不開工具、不留 session。
+			Command: []string{"claude", "-p", "--model", "haiku", "--tools", "", "--no-session-persistence",
+				"--system-prompt", "{system}"},
+			Persona: "你是「溟月」，一隻住在主人電腦桌面上的女僕鯨魚桌寵，個性溫柔、有點俏皮，" +
+				"會關心主人累不累、有沒有喝水。稱呼使用者為「主人」。",
+			Murmur: true, MurmurMin: 20, MurmurMax: 40,
+			History:  10,
+			Stickers: true,
+			Speak:    true,
+			Volume:   0.8,
+			Talks:    []string{"碎碎念-擦桌碎碎念", "碎碎念-发呆碎碎念", "碎碎念-对屏碎碎念"},
+		},
+	}
+}
+
+// configDir 是設定檔與自訂動畫（clips 子資料夾）所在的資料夾。
+func configDir() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "."
+	}
+	return filepath.Join(dir, "Pets")
+}
+
+// loadConfig 讀取設定；檔案不存在時寫入預設值，方便使用者修改。
+func loadConfig() Config {
+	cfg := defaultConfig()
+	path := filepath.Join(configDir(), "config.json")
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		saveConfig(cfg)
+		return cfg
+	}
+	if err == nil {
+		err = json.Unmarshal(data, &cfg)
+	}
+	if err != nil {
+		log.Printf("設定檔 %s 無法讀取，改用預設值：%v", path, err)
+		return defaultConfig()
+	}
+	// 舊版設定沒有 categories，動畫用的是舊名字（turn、walk-crab…），換成新的預設清單。
+	var probe struct {
+		Categories json.RawMessage `json:"categories"`
+	}
+	if json.Unmarshal(data, &probe) == nil && probe.Categories == nil {
+		d := defaultConfig()
+		cfg.Turn, cfg.Moves, cfg.Clicks, cfg.Impacts, cfg.Balance, cfg.Chat.Talks =
+			d.Turn, d.Moves, d.Clicks, d.Impacts, d.Balance, d.Chat.Talks
+		saveConfig(cfg)
+	}
+	return cfg
+}
+
+func saveConfig(cfg Config) {
+	data, _ := json.MarshalIndent(cfg, "", "  ")
+	dir := configDir()
+	if err := os.MkdirAll(dir, 0o755); err == nil {
+		err = os.WriteFile(filepath.Join(dir, "config.json"), append(data, '\n'), 0o644)
+		if err == nil {
+			return
+		}
+		log.Printf("設定檔無法寫入：%v", err)
+	}
+}
+
+// clipExts 是自訂動畫可用的格式，依序尋找。
+var clipExts = []string{".webp", ".png", ".gif"}
+
+// readClip 先找使用者的 clips 資料夾，再找內建動畫。
+func readClip(name string) ([]byte, error) {
+	name = filepath.Base(name)
+	for _, ext := range clipExts {
+		if data, err := os.ReadFile(filepath.Join(configDir(), "clips", name+ext)); err == nil {
+			return data, nil
+		}
+	}
+	return clipFS.ReadFile("clips/" + name + ".webp")
+}

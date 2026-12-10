@@ -1,0 +1,280 @@
+package main
+
+import (
+	"math"
+	"syscall"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	dragSlop      = 4.0    // 按下後移動超過這距離才算拖曳，否則是點擊
+	minThrowSpeed = 250.0  // 放開時低於這速度就放哪停哪
+	maxThrowSpeed = 5000.0 // 甩出速度上限
+	squashSpeed   = 300.0  // 撞擊速度超過才壓扁
+	stunSpeed     = 900.0  // 撞擊速度超過才播眩暈動畫
+	restSpeed     = 60.0   // 落地反彈低於這速度就停在地上
+	squashTime    = 0.18   // 壓扁回彈秒數
+)
+
+type sample struct {
+	t    time.Time
+	x, y float64
+}
+
+// grab 是一次左鍵按住（或手指按住）角色的過程。
+type grab struct {
+	offX, offY     float64 // 游標相對視窗左上角
+	startX, startY float64
+	moved          bool
+	trail          []sample // 最近 100ms 的視窗位置，用來算甩出速度
+	done           chan struct{}
+}
+
+// flight 是甩出後的飛行，直到落地停下。
+type flight struct {
+	x, y, vx, vy float64
+	last         time.Time
+	grounded     bool
+	landed       bool
+	stunned      bool // 撞得夠重，落地後播眩暈
+	squash       squash
+	squashLeft   float64
+	done         chan struct{}
+}
+
+// squash 是水平與垂直方向的變形量，正值為拉寬／拉高。
+type squash struct{ x, y float64 }
+
+func cursor() (float64, float64) {
+	c := mygo.Screen.CursorScreenPoint()
+	return float64(c.X), float64(c.Y)
+}
+
+// 按住期間由程式自己輪詢游標與按鍵：視窗跟著游標移動時，
+// 框架會漏掉後續的移動與放開事件。
+var (
+	user32           = syscall.NewLazyDLL("user32.dll")
+	getAsyncKeyState = user32.NewProc("GetAsyncKeyState")
+)
+
+// buttonDown 回報滑鼠左右鍵是否有一顆按著（左右鍵互換時主鍵是實體右鍵）。
+func buttonDown() bool {
+	for _, vk := range []uintptr{0x01, 0x02} {
+		if r, _, _ := getAsyncKeyState.Call(vk); r&0x8000 != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *pet) onPointer(ev ui.PointerEvent) {
+	if ev.Kind != ui.PointerPress || ev.Button != 0 || p.grab != nil {
+		return
+	}
+	p.stopFlight()
+	cx, cy := cursor()
+	wx, wy := p.win.Position()
+	g := &grab{offX: cx - float64(wx), offY: cy - float64(wy), startX: cx, startY: cy, done: make(chan struct{})}
+	p.grab = g
+	p.updateBubble()
+	go func() {
+		t := time.NewTicker(8 * time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-g.done:
+				return
+			case <-t.C:
+				p.win.Update(func() {
+					if p.grab == g {
+						p.stepGrab(g)
+					}
+				})
+			}
+		}
+	}()
+}
+
+// stepGrab 跟著游標移動視窗，放開時決定是點擊、放下還是甩出。
+func (p *pet) stepGrab(g *grab) {
+	cx, cy := cursor()
+	if !buttonDown() {
+		p.grab = nil
+		p.updateBubble()
+		close(g.done)
+		if !g.moved {
+			p.playClick()
+			p.react()
+			return
+		}
+		p.dragging = false
+		vx, vy := g.velocity()
+		if ph := p.cfg.Physics; ph.Throw && math.Hypot(vx, vy) >= minThrowSpeed {
+			p.fling(vx*ph.ThrowPower, vy*ph.ThrowPower)
+		} else {
+			p.render()
+		}
+		return
+	}
+	if !g.moved {
+		if math.Hypot(cx-g.startX, cy-g.startY) < dragSlop {
+			return
+		}
+		g.moved = true
+		p.stopWalk()
+		p.dragging = true
+		p.render()
+	}
+	x, y := cx-g.offX, cy-g.offY
+	p.win.SetPosition(int(math.Round(x)), int(math.Round(y)))
+	now := time.Now()
+	g.trail = append(g.trail, sample{now, x, y})
+	for len(g.trail) > 2 && now.Sub(g.trail[0].t) > 100*time.Millisecond {
+		g.trail = g.trail[1:]
+	}
+}
+
+// velocity 是放開前最後一小段的移動速度；停住一下才放開則為 0。
+func (g *grab) velocity() (float64, float64) {
+	if len(g.trail) < 2 {
+		return 0, 0
+	}
+	a, b := g.trail[0], g.trail[len(g.trail)-1]
+	dt := b.t.Sub(a.t).Seconds()
+	if dt <= 0 || time.Since(b.t) > 80*time.Millisecond {
+		return 0, 0
+	}
+	vx, vy := (b.x-a.x)/dt, (b.y-a.y)/dt
+	if v := math.Hypot(vx, vy); v > maxThrowSpeed {
+		vx, vy = vx*maxThrowSpeed/v, vy*maxThrowSpeed/v
+	}
+	return vx, vy
+}
+
+func (p *pet) fling(vx, vy float64) {
+	x, y := p.win.Position()
+	f := &flight{x: float64(x), y: float64(y), vx: vx, vy: vy, last: time.Now(), done: make(chan struct{})}
+	p.flight = f
+	p.updateBubble()
+	p.render()
+	go func() {
+		t := time.NewTicker(16 * time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-f.done:
+				return
+			case <-t.C:
+				p.win.Update(func() {
+					if p.flight == f {
+						p.stepFlight(f)
+					}
+				})
+			}
+		}
+	}()
+}
+
+func (p *pet) stopFlight() {
+	if f := p.flight; f != nil {
+		close(f.done)
+		p.flight = nil
+		p.updateBubble()
+		p.squash.Set(squash{})
+	}
+}
+
+// stepFlight 前進一格：重力、撞螢幕工作區邊緣反彈、落地摩擦。
+func (p *pet) stepFlight(f *flight) {
+	now := time.Now()
+	dt := math.Min(now.Sub(f.last).Seconds(), 0.05)
+	f.last = now
+	ph := p.cfg.Physics
+
+	if !f.landed {
+		// 邊界以角色本身計算，不是整個視窗。
+		wa := workAreaFor(mygo.Rectangle{X: int(f.x), Y: int(f.y), Width: winW, Height: winH})
+		minX := float64(wa.X - character.X)
+		maxX := float64(wa.X + wa.Width - character.X - character.Width)
+		minY := float64(wa.Y - character.Y)
+		maxY := float64(wa.Y + wa.Height - character.Y - character.Height)
+
+		if !f.grounded {
+			f.vy += ph.Gravity * dt
+		}
+		f.x += f.vx * dt
+		f.y += f.vy * dt
+
+		if f.x < minX || f.x > maxX {
+			f.x = math.Max(minX, math.Min(maxX, f.x))
+			p.hit(f, math.Abs(f.vx), true)
+			f.vx = -f.vx * ph.Restitution
+		}
+		if f.y < minY && ph.CeilingBounce {
+			f.y = minY
+			p.hit(f, math.Abs(f.vy), false)
+			f.vy = -f.vy * ph.Restitution
+		}
+		if f.y >= maxY {
+			f.y = maxY
+			if f.vy > 0 {
+				p.hit(f, f.vy, false)
+				f.vy = -f.vy * ph.Restitution
+			}
+			if math.Abs(f.vy) < restSpeed {
+				f.vy = 0
+				f.grounded = true
+			}
+		}
+		if f.grounded {
+			f.vx *= math.Exp(-ph.GroundFriction * dt)
+			if math.Abs(f.vx) < 20 {
+				f.landed = true
+			}
+		}
+		p.win.SetPosition(int(math.Round(f.x)), int(math.Round(f.y)))
+	}
+
+	if f.squashLeft > 0 {
+		f.squashLeft = math.Max(0, f.squashLeft-dt)
+		k := f.squashLeft / squashTime
+		p.squash.Set(squash{f.squash.x * k, f.squash.y * k})
+	}
+	if f.landed && f.squashLeft == 0 {
+		p.land(f)
+	}
+}
+
+// hit 處理一次撞擊：壓扁（撞牆左右扁、撞地上下扁），撞得重就記下要暈。
+func (p *pet) hit(f *flight, speed float64, wall bool) {
+	if speed < squashSpeed {
+		return
+	}
+	if speed >= stunSpeed {
+		f.stunned = true
+	}
+	if !p.cfg.Physics.Squash {
+		return
+	}
+	q := math.Min(0.25, speed/8000)
+	if wall {
+		f.squash = squash{-q, q}
+	} else {
+		f.squash = squash{q, -q}
+	}
+	f.squashLeft = squashTime
+}
+
+func (p *pet) land(f *flight) {
+	p.stopFlight()
+	if f.stunned {
+		p.stopWalk()
+		if p.reacting = p.startAny(p.cfg.Impacts, false); p.reacting {
+			return
+		}
+	}
+	p.render()
+}

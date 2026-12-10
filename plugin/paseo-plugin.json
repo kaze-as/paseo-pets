@@ -1,0 +1,8 @@
+{
+  "id": "paseo-pets",
+  "name": "Paseo Pets",
+  "description": "把 agent 狀態送給本機的原生桌寵",
+  "requirements": {
+    "paseo": ">=0.20.3"
+  }
+}
