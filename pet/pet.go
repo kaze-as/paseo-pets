@@ -90,6 +90,9 @@ type pet struct {
 	sleep    sleepPhase
 
 	settings *mygo.Window // 開著的設定視窗
+	nameWin  *mygo.Window // 開著的取名視窗
+	// chatSettings 是開著的對話設定視窗。
+	chatSettings *mygo.Window
 
 	chat         []chatMsg       // 對話紀錄
 	chatVer      *ui.Signal[int] // 對話紀錄或忙碌狀態變了就加一，讓對話視窗重畫
@@ -506,8 +509,10 @@ func (p *pet) clipView(c *ui.Context) {
 				}
 			}
 			m.Separator()
+			m.Item("取名…（" + p.name() + "）").OnClick(p.openRename)
 			m.Item("自主活動").Checked(p.cfg.Autonomous).OnClick(func() { p.setAutonomous(!p.cfg.Autonomous) })
 			m.Item("自主活動頻率…").OnClick(p.openSettings)
+			m.Item("對話設定…").OnClick(p.openChatSettings)
 			m.Submenu("大小", func(m *ui.Menu) {
 				for _, o := range sizeOptions {
 					m.Item(fmt.Sprintf("%s（%d px）", o.label, o.width)).Radio(winW == o.width).OnClick(func() { p.setPetSize(o.width) })

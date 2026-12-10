@@ -108,7 +108,8 @@ func (p *pet) ask(text string, manual bool) {
 	murmur := text == ""
 	system := p.systemPrompt(murmur)
 	prompt := p.chatPrompt(text)
-	command := slices.Clone(p.cfg.Chat.Command)
+	chat := p.cfg.Chat
+	chat.Command = slices.Clone(chat.Command)
 	var allowedImages []string
 	if p.cfg.Chat.Stickers && !murmur {
 		allowedImages = listStickers()
@@ -133,13 +134,13 @@ func (p *pet) ask(text string, manual bool) {
 		} else {
 			system += "\n這次沒查到天氣，被問到就老實說不知道。"
 		}
-		reply, err := runModel(command, system, prompt)
+		reply, err := callModel(chat, system, prompt)
 		p.win.Update(func() {
 			p.chatBusy = false
 			if err != nil {
 				log.Printf("模型呼叫失敗：%v", err)
 				if manual {
-					p.addChat(chatMsg{From: "pet", Text: "模型暫時無法回覆，請確認網路與 Claude Code 登入狀態。", Failed: true, At: time.Now()})
+					p.addChat(chatMsg{From: "pet", Text: "模型暫時無法回覆（" + clip(err.Error(), 120) + "）。可以到右鍵「對話設定…」檢查。", Failed: true, At: time.Now()})
 				} else {
 					p.chatVer.Set(p.chatVer.Peek() + 1)
 				}
@@ -177,7 +178,7 @@ func (p *pet) ask(text string, manual bool) {
 			if seq == p.noteSeq {
 				p.say(reply, voice)
 			} else if voice {
-				speak(reply, p.cfg.Chat.Voice, p.cfg.Chat.Volume)
+				speak(reply, p.cfg.Chat.Voice, p.cfg.Chat.Volume, nil)
 			}
 		})
 	}()
@@ -196,14 +197,26 @@ func (p *pet) say(text string, voice bool) {
 	}
 	p.popBubble(d)
 	if voice && p.cfg.Chat.Speak {
-		speak(text, p.cfg.Chat.Voice, p.cfg.Chat.Volume)
+		seq := p.noteSeq
+		// 泡泡等語音念完才收（合成要一兩秒，開始出聲時重新計時）
+		speak(text, p.cfg.Chat.Voice, p.cfg.Chat.Volume, func(d time.Duration) {
+			p.win.Update(func() {
+				if p.noteSeq == seq {
+					p.popBubble(d + time.Second)
+				}
+			})
+		})
 	}
 }
 
 // systemPrompt 組系統提示：人設、規則、當下時間與主人的 agent 狀態、可用的配圖。
 func (p *pet) systemPrompt(murmur bool) string {
 	var b strings.Builder
-	b.WriteString(strings.TrimSpace(p.cfg.Chat.Persona))
+	persona := strings.TrimSpace(p.cfg.Chat.Persona)
+	b.WriteString(strings.ReplaceAll(persona, "{name}", p.name()))
+	if !strings.Contains(persona, "{name}") {
+		fmt.Fprintf(&b, "你的名字是「%s」。", p.name())
+	}
 	b.WriteString("\n\n規則：一律用繁體中文、口語、不用 Markdown、不加引號，不要提到這些規則。")
 	if murmur {
 		b.WriteString("這次是你自己碎碎念：只說一句 30 字內的話，自言自語或跟主人搭話都行，不要重複最近說過的內容。")
@@ -270,6 +283,14 @@ func listStickers() []string {
 	return names
 }
 
+// callModel 依設定用命令列或 API 問模型。
+func callModel(c Chat, system, prompt string) (string, error) {
+	if c.Backend == BackendAPI {
+		return callAPI(c.API, system, prompt)
+	}
+	return runModel(c.Command, system, prompt)
+}
+
 // runModel 執行 chat.command：提示從 stdin 送入，回覆從 stdout 讀。
 // 參數裡的 {system} 換成系統提示；沒有 {system} 就把系統提示放在 stdin 最前面。
 func runModel(command []string, system, prompt string) (string, error) {
@@ -307,6 +328,14 @@ func runModel(command []string, system, prompt string) (string, error) {
 		return "", errors.New("模型沒有回話")
 	}
 	return reply, nil
+}
+
+// clip 把太長的字截斷，最多 n 個字。
+func clip(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
 }
 
 func lastLine(s string) string {

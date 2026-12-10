@@ -7,12 +7,15 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Config 是閒置時自主活動的設定，存在 %APPDATA%\Pets\config.json。
 type Config struct {
 	// Size 是桌寵寬度（px，200~800），高度依比例；0 = 預設 400。
 	Size int `json:"size"`
+	// Name 是桌寵的名字，對話視窗與人設裡的 {name} 會用到。
+	Name string `json:"name"`
 	// Autonomous 為 false 時只原地播待機動畫。
 	Autonomous bool `json:"autonomous"`
 	// Rest：兩次自主動作之間發呆的秒數，在 min~max 之間隨機。
@@ -51,7 +54,9 @@ type Config struct {
 
 // Chat：模型用命令列呼叫，提示從 stdin 送入、回覆從 stdout 讀；參數裡的 {system} 會換成系統提示。
 type Chat struct {
+	Backend     string   `json:"backend"`     // "cli" 用 command；"api" 用 api（OpenAI 格式）
 	Command     []string `json:"command"`     // 呼叫模型的命令
+	API         ChatAPI  `json:"api"`         // OpenAI 格式的 API
 	Persona     string   `json:"persona"`     // 人設：它是誰、用什麼口吻說話
 	Murmur      bool     `json:"murmur"`      // 依週期自己碎碎念
 	MurmurMin   float64  `json:"murmurMin"`   // 自動碎碎念的間隔（分鐘），在 min~max 之間隨機
@@ -60,9 +65,21 @@ type Chat struct {
 	Stickers    bool     `json:"stickers"`    // 回話可配一張 %APPDATA%\Pets\stickers 裡的圖
 	Speak       bool     `json:"speak"`       // 念出對話回覆與手動碎碎念
 	SpeakMurmur bool     `json:"speakMurmur"` // 自動碎碎念也念
-	Voice       string   `json:"voice"`       // 系統語音名稱；空的就挑第一個繁中（其次中文）語音
+	Voice       string   `json:"voice"`       // Edge 線上語音的音色，例如 zh-CN-XiaoyiNeural；空的 = 曉伊
 	Volume      float64  `json:"volume"`      // 音量 0~1
 	Talks       []string `json:"talks"`       // 說話時隨機播的動畫
+}
+
+const (
+	BackendCLI = "cli"
+	BackendAPI = "api"
+)
+
+// ChatAPI 是 OpenAI 格式（/chat/completions）的 API；OpenAI、DeepSeek、OpenRouter、Gemini、Ollama 等都支援。
+type ChatAPI struct {
+	URL   string `json:"url"`   // 例如 https://api.openai.com/v1
+	Key   string `json:"key"`   // API Key；本機的 Ollama 可留空
+	Model string `json:"model"` // 模型名稱
 }
 
 // Physics：速度單位 px/s，重力 px/s²。
@@ -202,9 +219,11 @@ func defaultConfig() Config {
 		BalanceEvery: 1800,
 		Chat: Chat{
 			// 預設用本機已登入的 Claude Code；不開工具、不留 session。
+			Backend: BackendCLI,
+			API:     ChatAPI{URL: "https://api.openai.com/v1"},
 			Command: []string{"claude", "-p", "--model", "haiku", "--tools", "", "--no-session-persistence",
 				"--system-prompt", "{system}"},
-			Persona: "你是「溟月」，一隻住在主人電腦桌面上的女僕鯨魚桌寵，個性溫柔、有點俏皮，" +
+			Persona: "你是「{name}」，一隻住在主人電腦桌面上的女僕鯨魚桌寵，個性溫柔、有點俏皮，" +
 				"會關心主人累不累、有沒有喝水。稱呼使用者為「主人」。",
 			Murmur: true, MurmurMin: 20, MurmurMax: 40,
 			History:  10,
@@ -251,8 +270,16 @@ func loadConfig() Config {
 			d.Turn, d.Moves, d.Clicks, d.Impacts, d.Balance, d.Chat.Talks
 		saveConfig(cfg)
 	}
+	// 舊版沒有名字，人設裡寫死「溟月」。
+	if cfg.Name == "" {
+		cfg.Name = defaultName
+		cfg.Chat.Persona = strings.ReplaceAll(cfg.Chat.Persona, "「"+defaultName+"」", "「{name}」")
+		saveConfig(cfg)
+	}
 	return cfg
 }
+
+const defaultName = "溟月"
 
 func saveConfig(cfg Config) {
 	data, _ := json.MarshalIndent(cfg, "", "  ")

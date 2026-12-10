@@ -52,7 +52,7 @@ func (p *pet) openChat() {
 	}
 
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:           "和溟月聊天",
+		Title:           "和" + p.name() + "聊天",
 		Width:           380,
 		Height:          540,
 		BackgroundColor: "light-dark(#f5f5f7, #202020)",
@@ -71,21 +71,25 @@ func (p *pet) openChat() {
 							p.chatBubble(m)
 						}
 						if p.chatBusy {
-							ui.Text("溟月在想……").Style(s.FontSize(12), s.TextColor(timeColor))
+							ui.Text(p.name()+"在想……").Style(s.FontSize(12), s.TextColor(timeColor))
 						}
 						// 有新訊息就捲到底。
 						c.Post(func() { scroll.ScrollTo(0, math.MaxFloat32) })
 					})
 				})
 				ui.Row().Style(s.Gap(8), s.Padding(12), s.Align(s.Center)).Children(func() {
-					ui.TextInput(input).Placeholder("跟溟月說…（Enter 送出）").OnSubmit(send).Style(s.Grow(1))
+					ui.TextInput(input).Placeholder("跟" + p.name() + "說…（Enter 送出）").OnSubmit(send).Style(s.Grow(1))
 					ui.PrimaryButton("送出").OnClick(send)
 				})
 			})
 		}),
 	})
 	p.chatWin = win
-	win.OnClosed(func() { p.chatWin = nil })
+	win.OnClosed(func() {
+		if p.chatWin == win {
+			p.chatWin = nil
+		}
+	})
 }
 
 func (p *pet) chatBubble(m chatMsg) {
@@ -114,7 +118,7 @@ func (p *pet) chatBubble(m chatMsg) {
 		ui.Row().Style(s.Gap(6), s.AlignSelf(align)).Children(func() {
 			ui.Text(label).Style(s.FontSize(10), s.TextColor(timeColor))
 			if !me && !m.Failed && m.Text != "" {
-				ui.Button("朗讀").OnClick(func() { speak(m.Text, p.cfg.Chat.Voice, p.cfg.Chat.Volume) })
+				ui.Button("朗讀").OnClick(func() { speak(m.Text, p.cfg.Chat.Voice, p.cfg.Chat.Volume, nil) })
 			}
 		})
 	})
