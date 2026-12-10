@@ -79,7 +79,7 @@ func main() {
 		win := mygo.NewWindow(opts)
 		p.attach(win)
 
-		if err := serve(addr, func(s State, u *[]Usage) {
+		serve(addr, func(s State, u *[]Usage) {
 			win.Update(func() {
 				if u != nil {
 					p.usage.Set(u)
@@ -89,9 +89,7 @@ func main() {
 					p.checkBalance(*u)
 				}
 			})
-		}); err != nil {
-			log.Printf("本機通訊無法啟動（%s）：%v", addr, err)
-		}
+		})
 	})
 
 	if err := mygo.App.Run(); err != nil {

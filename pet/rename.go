@@ -11,21 +11,13 @@ import (
 
 const maxNameLen = 12
 
-// name 是桌寵目前的名字。
-func (p *pet) name() string {
-	if n := strings.TrimSpace(p.cfg.Name); n != "" {
-		return n
-	}
-	return defaultName
-}
-
 // openRename 開一個小視窗幫桌寵取名。
 func (p *pet) openRename() {
 	if p.nameWin != nil {
 		p.nameWin.Focus()
 		return
 	}
-	input := ui.NewSignal(p.name())
+	input := ui.NewSignal(p.cfg.Name)
 	errText := ui.NewSignal("")
 
 	var win *mygo.Window
@@ -73,7 +65,7 @@ func (p *pet) openRename() {
 
 // rename 存下新名字；對話視窗開著就重開一次換上新名字，桌寵也說一聲。
 func (p *pet) rename(n string) {
-	if n == p.name() {
+	if n == p.cfg.Name {
 		return
 	}
 	cfg := loadConfig() // 以檔案為準，只改名字

@@ -124,7 +124,7 @@ func (p *pet) showUsage() {
 		}
 	}
 	p.noteSeq++
-	p.note.Set("")
+	p.note.Set(petNote{})
 	p.popBubble(d)
 }
 
@@ -142,7 +142,7 @@ func (p *pet) popBubble(d time.Duration) {
 				return
 			}
 			p.usageShown = false
-			p.note.Set("")
+			p.note.Set(petNote{})
 			p.updateBubble()
 		})
 	})
@@ -153,6 +153,7 @@ func (p *pet) popBubble(d time.Duration) {
 func (p *pet) updateBubble() {
 	on := p.cfg.Usage == UsageAlways || p.usageShown
 	p.bubble.Set(on && p.grab == nil && p.flight == nil)
+	p.refreshReply()
 }
 
 // bubbleView 畫在角色頭頂上方的額度泡泡。
@@ -165,11 +166,14 @@ func (p *pet) bubbleView() {
 				}
 				list := p.usage.Get()
 				note := p.note.Get()
+				if note.speech {
+					return
+				}
 				ui.Column().Style(s.Background(bubbleBg), s.Radius(8), s.PaddingX(8), s.PaddingY(4), s.Gap(1), s.MaxWidth(min(bubbleW, winW))).
 					Children(func() {
-						if note != "" {
+						if note.text != "" {
 							// 長句會換行，放不下的部分在對話視窗看得到。
-							for i, line := range strings.Split(note, "\n") {
+							for i, line := range strings.Split(note.text, "\n") {
 								weight := s.Regular
 								if i == 0 {
 									weight = s.Semibold

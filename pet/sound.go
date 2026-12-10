@@ -4,7 +4,6 @@ import (
 	_ "embed"
 	"encoding/binary"
 	"log"
-	"math"
 	"syscall"
 	"time"
 	"unsafe"
@@ -37,7 +36,7 @@ var (
 
 // playClick 播點擊音效；音量 0 或關閉時不播。
 func (p *pet) playClick() {
-	vol := math.Max(0, math.Min(1, p.cfg.ClickVolume))
+	vol := p.cfg.ClickVolume
 	if !p.cfg.ClickSound || vol == 0 || time.Since(lastClickAt) < clickThrottle {
 		return
 	}

@@ -55,7 +55,7 @@ func init() { go speechLoop() }
 
 // speak 排一句話來念；onPlay 可為 nil。
 func speak(text, voice string, volume float64, onPlay func(time.Duration)) {
-	vol := int(math.Round(math.Max(0, math.Min(1, volume)) * 1000))
+	vol := int(math.Round(volume * 1000))
 	text = strings.TrimSpace(stickerTag.ReplaceAllString(text, ""))
 	if vol == 0 || text == "" {
 		return
@@ -67,10 +67,7 @@ func speak(text, voice string, volume float64, onPlay func(time.Duration)) {
 	case <-speechQueue:
 	default:
 	}
-	select {
-	case speechQueue <- speech{text, voice, vol, onPlay}:
-	default:
-	}
+	speechQueue <- speech{text, voice, vol, onPlay}
 }
 
 // speechLoop 在固定的執行緒上合成並播放（MCI 的裝置屬於開啟它的執行緒）。

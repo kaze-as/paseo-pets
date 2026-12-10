@@ -16,9 +16,11 @@ import (
 // webpAnim 解動畫 WebP（ANIM/ANMF）。x/image/webp 只會解單張，
 // 所以每個 ANMF 包回一張獨立的 WebP 給它解，再自己疊到畫布上。
 type webpAnim struct {
-	frames []webpFrame
-	pic    *image.RGBA
-	next   int
+	frames   []webpFrame
+	pic      *image.RGBA
+	next     int
+	first    int
+	firstPix []byte
 }
 
 type webpFrame struct {
@@ -46,28 +48,19 @@ func newWebPDecoder(data []byte) (ui.VideoDecoder, error) {
 	var (
 		frames []webpFrame
 		w, h   int
-		single bool
 	)
 	rest := data[12:]
 	for len(rest) >= 8 {
 		kind, n := string(rest[:4]), int(binary.LittleEndian.Uint32(rest[4:8]))
-		if n < 0 || 8+n > len(rest) {
+		if 8+n > len(rest) {
 			return nil, errors.New("webp: 檔案不完整")
 		}
 		body := rest[8 : 8+n]
 		rest = rest[min(8+n+n&1, len(rest)):]
 		switch kind {
 		case "VP8X":
-			if n < 10 {
-				return nil, errors.New("webp: VP8X 太短")
-			}
 			w, h = le24(body[4:])+1, le24(body[7:])+1
-		case "VP8 ", "VP8L":
-			single = true
 		case "ANMF":
-			if n < 16 {
-				return nil, errors.New("webp: ANMF 太短")
-			}
 			x, y := le24(body)*2, le24(body[3:])*2
 			fw, fh := le24(body[6:])+1, le24(body[9:])+1
 			delay := time.Duration(le24(body[12:])) * time.Millisecond
@@ -84,9 +77,6 @@ func newWebPDecoder(data []byte) (ui.VideoDecoder, error) {
 		}
 	}
 	if len(frames) == 0 {
-		if !single && w == 0 {
-			return nil, errors.New("webp: 沒有畫面")
-		}
 		img, err := webp.Decode(bytes.NewReader(data))
 		if err != nil {
 			return nil, err
@@ -190,14 +180,25 @@ func clamp8(v int32) uint8 {
 }
 
 func (d *webpAnim) Rewind() error {
-	d.next = 0
+	d.next = d.first
 	clear(d.pic.Pix)
+	copy(d.pic.Pix, d.firstPix)
 	return nil
+}
+
+// trim 保留 [first, end) 的影格，並保存疊圖所需的起始畫布。
+func (d *webpAnim) trim(first, end int) {
+	for range first {
+		d.Next()
+	}
+	d.frames = d.frames[:end]
+	d.first = first
+	d.firstPix = bytes.Clone(d.pic.Pix)
 }
 
 func (d *webpAnim) Duration() time.Duration {
 	var t time.Duration
-	for _, f := range d.frames {
+	for _, f := range d.frames[d.first:] {
 		t += f.delay
 	}
 	return t

@@ -10,7 +10,8 @@ import (
 )
 
 const (
-	dragSlop      = 4.0    // 按下後移動超過這距離才算拖曳，否則是點擊
+	dragSlop      = 4.0 // 按下後移動超過這距離才算拖曳，否則是點擊
+	grabHold      = 100 * time.Millisecond
 	minThrowSpeed = 250.0  // 放開時低於這速度就放哪停哪
 	maxThrowSpeed = 5000.0 // 甩出速度上限
 	squashSpeed   = 300.0  // 撞擊速度超過才壓扁
@@ -28,6 +29,7 @@ type sample struct {
 type grab struct {
 	offX, offY     float64 // 游標相對視窗左上角
 	startX, startY float64
+	pressedAt      time.Time
 	moved          bool
 	trail          []sample // 最近 100ms 的視窗位置，用來算甩出速度
 	done           chan struct{}
@@ -77,7 +79,7 @@ func (p *pet) onPointer(ev ui.PointerEvent) {
 	p.stopFlight()
 	cx, cy := cursor()
 	wx, wy := p.win.Position()
-	g := &grab{offX: cx - float64(wx), offY: cy - float64(wy), startX: cx, startY: cy, done: make(chan struct{})}
+	g := &grab{offX: cx - float64(wx), offY: cy - float64(wy), startX: cx, startY: cy, pressedAt: time.Now(), done: make(chan struct{})}
 	p.grab = g
 	p.updateBubble()
 	go func() {
@@ -105,7 +107,7 @@ func (p *pet) stepGrab(g *grab) {
 		p.grab = nil
 		p.updateBubble()
 		close(g.done)
-		if !g.moved {
+		if !p.dragging {
 			p.playClick()
 			p.react()
 			return
@@ -120,13 +122,18 @@ func (p *pet) stepGrab(g *grab) {
 		return
 	}
 	if !g.moved {
-		if math.Hypot(cx-g.startX, cy-g.startY) < dragSlop {
+		g.moved = math.Hypot(cx-g.startX, cy-g.startY) >= dragSlop
+	}
+	if !p.dragging {
+		if !g.moved && time.Since(g.pressedAt) < grabHold {
 			return
 		}
-		g.moved = true
 		p.stopWalk()
 		p.dragging = true
 		p.render()
+	}
+	if !g.moved {
+		return
 	}
 	x, y := cx-g.offX, cy-g.offY
 	p.win.SetPosition(int(math.Round(x)), int(math.Round(y)))

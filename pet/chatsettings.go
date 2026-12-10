@@ -29,6 +29,8 @@ func (p *pet) openChatSettings() {
 	murmur := ui.NewSignal(c.Murmur)
 	num := func(v float64) *ui.Signal[string] { return ui.NewSignal(strconv.FormatFloat(v, 'f', -1, 64)) }
 	murmurMin, murmurMax := num(c.MurmurMin), num(c.MurmurMax)
+	stickerOn := ui.NewSignal(c.Stickers)
+	stickerLimit := ui.NewSignal(float64(c.StickerLimit))
 	speakOn, speakMurmur := ui.NewSignal(c.Speak), ui.NewSignal(c.SpeakMurmur)
 	volume := ui.NewSignal(c.Volume)
 	// 音色下拉選單顯示中文名稱；config.json 裡自訂的其他音色就直接顯示名稱
@@ -102,6 +104,8 @@ func (p *pet) openChatSettings() {
 			cfg.Chat.Persona = strings.TrimSpace(persona.Peek())
 			cfg.Chat.Murmur = murmur.Peek()
 			cfg.Chat.MurmurMin, cfg.Chat.MurmurMax = lo, hi
+			cfg.Chat.Stickers = stickerOn.Peek()
+			cfg.Chat.StickerLimit = int(math.Round(stickerLimit.Peek()))
 			cfg.Chat.Speak, cfg.Chat.SpeakMurmur = speakOn.Peek(), speakMurmur.Peek()
 			cfg.Chat.Volume = math.Round(volume.Peek()*100) / 100
 			cfg.Chat.Voice = voiceID()
@@ -167,13 +171,21 @@ func (p *pet) openChatSettings() {
 					ui.Text("分鐘")
 				})
 
+				ui.Checkbox(stickerOn, "回答配圖")
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					label("每則最多")
+					ui.Slider(stickerLimit, 1, maxStickerLimit).Style(s.Grow(1))
+					ui.Dynamic(func() { ui.Text(fmt.Sprintf("%d 張", int(math.Round(stickerLimit.Get())))).Style(s.Width(40)) })
+				})
+				hint("圖片目錄：" + stickerDir() + "。放入 PNG、JPG 或 GIF 圖片即可使用。")
+
 				ui.Checkbox(speakOn, "念出對話回覆與手動碎碎念")
 				ui.Checkbox(speakMurmur, "自動碎碎念也念")
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 					label("音色")
 					ui.Select(voice, voiceNames)
 					ui.Button("試聽").OnClick(func() {
-						speak("主人好，我是"+p.name()+"，這是我的聲音。", voiceID(), volume.Peek(), nil)
+						speak("主人好，我是"+p.cfg.Name+"，這是我的聲音。", voiceID(), volume.Peek(), nil)
 					})
 				})
 				hint("微軟 Edge 線上語音，要連網；念的文字會送到微軟合成。")

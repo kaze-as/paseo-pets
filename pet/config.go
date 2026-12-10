@@ -1,13 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 // Config 是閒置時自主活動的設定，存在 %APPDATA%\Pets\config.json。
@@ -54,20 +54,23 @@ type Config struct {
 
 // Chat：模型用命令列呼叫，提示從 stdin 送入、回覆從 stdout 讀；參數裡的 {system} 會換成系統提示。
 type Chat struct {
-	Backend     string   `json:"backend"`     // "cli" 用 command；"api" 用 api（OpenAI 格式）
-	Command     []string `json:"command"`     // 呼叫模型的命令
-	API         ChatAPI  `json:"api"`         // OpenAI 格式的 API
-	Persona     string   `json:"persona"`     // 人設：它是誰、用什麼口吻說話
-	Murmur      bool     `json:"murmur"`      // 依週期自己碎碎念
-	MurmurMin   float64  `json:"murmurMin"`   // 自動碎碎念的間隔（分鐘），在 min~max 之間隨機
-	MurmurMax   float64  `json:"murmurMax"`   //
-	History     int      `json:"history"`     // 帶給模型的最近對話輪數；0 不帶
-	Stickers    bool     `json:"stickers"`    // 回話可配一張 %APPDATA%\Pets\stickers 裡的圖
-	Speak       bool     `json:"speak"`       // 念出對話回覆與手動碎碎念
-	SpeakMurmur bool     `json:"speakMurmur"` // 自動碎碎念也念
-	Voice       string   `json:"voice"`       // Edge 線上語音的音色，例如 zh-CN-XiaoyiNeural；空的 = 曉伊
-	Volume      float64  `json:"volume"`      // 音量 0~1
-	Talks       []string `json:"talks"`       // 說話時隨機播的動畫
+	Backend      string   `json:"backend"`      // "cli" 用 command；"api" 用 api（OpenAI 格式）
+	Command      []string `json:"command"`      // 呼叫模型的命令
+	API          ChatAPI  `json:"api"`          // OpenAI 格式的 API
+	Persona      string   `json:"persona"`      // 人設：它是誰、用什麼口吻說話
+	Murmur       bool     `json:"murmur"`       // 依週期自己碎碎念
+	MurmurMin    float64  `json:"murmurMin"`    // 自動碎碎念的間隔（分鐘），在 min~max 之間隨機
+	MurmurMax    float64  `json:"murmurMax"`    //
+	History      int      `json:"history"`      // 帶給模型的最近對話輪數；0 不帶
+	Stickers     bool     `json:"stickers"`     // 回話可配 %APPDATA%\Pets\stickers 裡的圖
+	StickerLimit int      `json:"stickerLimit"` // 每則回覆最多配幾張圖
+	Speak        bool     `json:"speak"`        // 念出對話回覆與手動碎碎念
+	SpeakMurmur  bool     `json:"speakMurmur"`  // 自動碎碎念也念
+	Voice        string   `json:"voice"`        // Edge 線上語音的音色，例如 zh-CN-XiaoyiNeural；空的 = 曉伊
+	Volume       float64  `json:"volume"`       // 音量 0~1
+	Talks        []string `json:"talks"`        // 說話時隨機播的動畫
+	FontSize     float64  `json:"fontSize"`     // 對話視窗的字體大小
+	Font         string   `json:"font"`         // 對話視窗的字體；空的 = 系統預設
 }
 
 const (
@@ -152,9 +155,6 @@ func (a MoveAction) params(d MoveParams) MoveParams {
 	set(&d.Margin, a.Margin)
 	set(&d.LeadSec, a.LeadSec)
 	set(&d.TailSec, a.TailSec)
-	if d.MinDist > d.MaxDist {
-		d.MinDist, d.MaxDist = d.MaxDist, d.MinDist
-	}
 	return d
 }
 
@@ -163,6 +163,7 @@ func defaultConfig() Config {
 	// 動畫名稱就是檔名（不含副檔名），與 dsh-pet 的素材同名。
 	return Config{
 		Size:       defaultSize,
+		Name:       "溟月",
 		Autonomous: true,
 		Rest:       Rest{Min: 10, Max: 30},
 		Weights:    Weights{Turn: 10, Move: 20},
@@ -227,28 +228,25 @@ func defaultConfig() Config {
 				"會關心主人累不累、有沒有喝水。稱呼使用者為「主人」。",
 			Murmur: true, MurmurMin: 20, MurmurMax: 40,
 			History:  10,
-			Stickers: true,
+			Stickers: true, StickerLimit: 1,
 			Speak:    true,
 			Volume:   0.8,
 			Talks:    []string{"碎碎念-擦桌碎碎念", "碎碎念-发呆碎碎念", "碎碎念-对屏碎碎念"},
+			FontSize: 15,
 		},
 	}
 }
 
 // configDir 是設定檔與自訂動畫（clips 子資料夾）所在的資料夾。
 func configDir() string {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "."
-	}
+	dir, _ := os.UserConfigDir()
 	return filepath.Join(dir, "Pets")
 }
 
 // loadConfig 讀取設定；檔案不存在時寫入預設值，方便使用者修改。
 func loadConfig() Config {
 	cfg := defaultConfig()
-	path := filepath.Join(configDir(), "config.json")
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(filepath.Join(configDir(), "config.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		saveConfig(cfg)
 		return cfg
@@ -257,52 +255,32 @@ func loadConfig() Config {
 		err = json.Unmarshal(data, &cfg)
 	}
 	if err != nil {
-		log.Printf("設定檔 %s 無法讀取，改用預設值：%v", path, err)
+		log.Printf("設定檔無法讀取，改用預設值：%v", err)
 		return defaultConfig()
-	}
-	// 舊版設定沒有 categories，動畫用的是舊名字（turn、walk-crab…），換成新的預設清單。
-	var probe struct {
-		Categories json.RawMessage `json:"categories"`
-	}
-	if json.Unmarshal(data, &probe) == nil && probe.Categories == nil {
-		d := defaultConfig()
-		cfg.Turn, cfg.Moves, cfg.Clicks, cfg.Impacts, cfg.Balance, cfg.Chat.Talks =
-			d.Turn, d.Moves, d.Clicks, d.Impacts, d.Balance, d.Chat.Talks
-		saveConfig(cfg)
-	}
-	// 舊版沒有名字，人設裡寫死「溟月」。
-	if cfg.Name == "" {
-		cfg.Name = defaultName
-		cfg.Chat.Persona = strings.ReplaceAll(cfg.Chat.Persona, "「"+defaultName+"」", "「{name}」")
-		saveConfig(cfg)
 	}
 	return cfg
 }
 
-const defaultName = "溟月"
-
 func saveConfig(cfg Config) {
 	data, _ := json.MarshalIndent(cfg, "", "  ")
-	dir := configDir()
-	if err := os.MkdirAll(dir, 0o755); err == nil {
-		err = os.WriteFile(filepath.Join(dir, "config.json"), append(data, '\n'), 0o644)
-		if err == nil {
-			return
-		}
+	os.MkdirAll(configDir(), 0o755)
+	if err := os.WriteFile(filepath.Join(configDir(), "config.json"), append(data, '\n'), 0o644); err != nil {
 		log.Printf("設定檔無法寫入：%v", err)
 	}
 }
 
-// clipExts 是自訂動畫可用的格式，依序尋找。
-var clipExts = []string{".webp", ".png", ".gif"}
-
-// readClip 先找使用者的 clips 資料夾，再找內建動畫。
+// readClip 先找使用者的 clips 資料夾（webp、png、gif），再找內建動畫。
 func readClip(name string) ([]byte, error) {
-	name = filepath.Base(name)
-	for _, ext := range clipExts {
+	for _, ext := range []string{".webp", ".png", ".gif"} {
 		if data, err := os.ReadFile(filepath.Join(configDir(), "clips", name+ext)); err == nil {
 			return data, nil
 		}
 	}
 	return clipFS.ReadFile("clips/" + name + ".webp")
+}
+
+// isBuiltinClip 判斷 data 是不是內建動畫（沒被使用者的同名素材換掉）。
+func isBuiltinClip(name string, data []byte) bool {
+	b, err := clipFS.ReadFile("clips/" + name + ".webp")
+	return err == nil && bytes.Equal(b, data)
 }

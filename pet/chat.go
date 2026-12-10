@@ -23,16 +23,18 @@ import (
 type chatMsg struct {
 	From   string    `json:"from"`             // "me"（主人）或 "pet"
 	Text   string    `json:"text"`             //
-	Image  string    `json:"image,omitempty"`  // 配圖，stickers 資料夾裡的檔名
+	Image  string    `json:"image,omitempty"`  // 舊版的單張配圖
+	Images []string  `json:"images,omitempty"` // stickers 資料夾裡的檔名
 	Murmur bool      `json:"murmur,omitempty"` // 自己碎碎念的
 	Failed bool      `json:"failed,omitempty"` // 模型呼叫失敗的提示，不帶給模型
 	At     time.Time `json:"at"`
 }
 
 const (
-	maxChatLog   = 1000            // chat.json 最多留這麼多則
-	modelTimeout = 2 * time.Minute // 模型這麼久沒回就放棄
-	maxStickers  = 60              // 提示裡最多列這麼多張圖
+	maxChatLog      = 1000            // chat.json 最多留這麼多則
+	modelTimeout    = 2 * time.Minute // 模型這麼久沒回就放棄
+	maxStickers     = 60              // 提示裡最多列這麼多張圖
+	maxStickerLimit = 6               // 每則回覆可配的張數上限
 )
 
 var (
@@ -51,33 +53,24 @@ func loadChat() []chatMsg {
 			log.Printf("對話紀錄無法讀取：%v", err)
 		}
 	}
+	for i := range list {
+		m := &list[i]
+		if len(m.Images) == 0 && m.Image != "" {
+			m.Images = []string{m.Image}
+		}
+		m.Image = ""
+	}
 	return list
 }
 
 func (p *pet) saveChat() {
 	if len(p.chat) > maxChatLog {
-		p.chat = slices.Clone(p.chat[len(p.chat)-maxChatLog:])
+		p.chat = p.chat[len(p.chat)-maxChatLog:]
 	}
 	data, _ := json.MarshalIndent(p.chat, "", "  ")
-	if err := writeChat(data); err != nil {
+	if err := os.WriteFile(chatPath(), data, 0o644); err != nil {
 		log.Printf("對話紀錄無法寫入：%v", err)
 	}
-}
-
-func writeChat(data []byte) error {
-	if err := os.MkdirAll(configDir(), 0o755); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(configDir(), "chat-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(data)
-	if err := errors.Join(err, f.Close()); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), chatPath())
 }
 
 func (p *pet) addChat(m chatMsg) {
@@ -109,12 +102,12 @@ func (p *pet) ask(text string, manual bool) {
 	system := p.systemPrompt(murmur)
 	prompt := p.chatPrompt(text)
 	chat := p.cfg.Chat
-	chat.Command = slices.Clone(chat.Command)
 	var allowedImages []string
-	if p.cfg.Chat.Stickers && !murmur {
+	limit := min(max(chat.StickerLimit, 1), maxStickerLimit)
+	if chat.Stickers && !murmur {
 		allowedImages = listStickers()
 		if len(allowedImages) > 0 {
-			system += "\n適合時可在回覆最後加 [圖:檔名] 配一張表情圖。可選檔名：" + strings.Join(allowedImages, "、")
+			system += fmt.Sprintf("\n適合時可在回覆最後配表情圖，最多 %d 張，每張各用一個 [圖:檔名]。可選檔名：%s", min(limit, len(allowedImages)), strings.Join(allowedImages, "、"))
 		}
 	}
 
@@ -124,7 +117,7 @@ func (p *pet) ask(text string, manual bool) {
 	if manual {
 		p.noteSeq++
 		seq = p.noteSeq
-		p.note.Set("嗯……")
+		p.note.Set(petNote{text: "嗯……", speech: true})
 		p.popBubble(modelTimeout)
 	}
 	go func() {
@@ -146,7 +139,7 @@ func (p *pet) ask(text string, manual bool) {
 				}
 				if !manual && !p.murmurFailed && seq == p.noteSeq && p.idle() {
 					p.murmurFailed = true
-					p.note.Set("自動碎碎念暫時無法連線")
+					p.note.Set(petNote{text: "自動碎碎念暫時無法連線", speech: true})
 					p.popBubble(6 * time.Second)
 				}
 				if manual && seq == p.noteSeq {
@@ -159,24 +152,24 @@ func (p *pet) ask(text string, manual bool) {
 				p.chatVer.Set(p.chatVer.Peek() + 1)
 				return
 			}
-			image := ""
-			if m := stickerTag.FindStringSubmatch(reply); m != nil {
-				name := strings.TrimSpace(m[1])
-				if p.cfg.Chat.Stickers && slices.Contains(allowedImages, name) {
-					image = name
-				}
-				reply = strings.TrimSpace(stickerTag.ReplaceAllString(reply, ""))
+			if !p.cfg.Chat.Stickers {
+				allowedImages = nil
 			}
+			reply, images := replyStickers(reply, allowedImages, min(limit, max(p.cfg.Chat.StickerLimit, 1)))
 			if reply == "" {
-				reply = "我一時想不到要說什麼。"
-				if image != "" {
+				switch len(images) {
+				case 0:
+					reply = "我一時想不到要說什麼。"
+				case 1:
 					reply = "給你一張圖。"
+				default:
+					reply = "給你看這些圖。"
 				}
 			}
-			p.addChat(chatMsg{From: "pet", Text: reply, Image: image, Murmur: murmur, At: time.Now()})
+			p.addChat(chatMsg{From: "pet", Text: reply, Images: images, Murmur: murmur, At: time.Now()})
 			voice := (manual || p.cfg.Chat.SpeakMurmur) && p.cfg.Chat.Speak
 			if seq == p.noteSeq {
-				p.say(reply, voice)
+				p.say(reply, voice, images...)
 			} else if voice {
 				speak(reply, p.cfg.Chat.Voice, p.cfg.Chat.Volume, nil)
 			}
@@ -184,10 +177,24 @@ func (p *pet) ask(text string, manual bool) {
 	}()
 }
 
+func replyStickers(reply string, allowed []string, limit int) (string, []string) {
+	var images []string
+	for _, tag := range stickerTag.FindAllStringSubmatch(reply, -1) {
+		if len(images) == limit {
+			break
+		}
+		name := strings.TrimSpace(tag[1])
+		if slices.Contains(allowed, name) && !slices.Contains(images, name) {
+			images = append(images, name)
+		}
+	}
+	return strings.TrimSpace(stickerTag.ReplaceAllString(reply, "")), images
+}
+
 // say 把一句話放進頭頂泡泡，閒著時播說話動畫，需要時念出來。
-func (p *pet) say(text string, voice bool) {
+func (p *pet) say(text string, voice bool, images ...string) {
 	p.noteSeq++
-	p.note.Set(text)
+	p.note.Set(petNote{text: text, images: images, speech: true})
 	d := time.Duration(utf8.RuneCountInString(text)) * 250 * time.Millisecond
 	d = min(max(d, 6*time.Second), 20*time.Second)
 	if len(p.cfg.Chat.Talks) > 0 && p.idle() && p.grab == nil && p.flight == nil {
@@ -213,9 +220,9 @@ func (p *pet) say(text string, voice bool) {
 func (p *pet) systemPrompt(murmur bool) string {
 	var b strings.Builder
 	persona := strings.TrimSpace(p.cfg.Chat.Persona)
-	b.WriteString(strings.ReplaceAll(persona, "{name}", p.name()))
+	b.WriteString(strings.ReplaceAll(persona, "{name}", p.cfg.Name))
 	if !strings.Contains(persona, "{name}") {
-		fmt.Fprintf(&b, "你的名字是「%s」。", p.name())
+		fmt.Fprintf(&b, "你的名字是「%s」。", p.cfg.Name)
 	}
 	b.WriteString("\n\n規則：一律用繁體中文、口語、不用 Markdown、不加引號，不要提到這些規則。")
 	if murmur {
@@ -242,7 +249,7 @@ func (p *pet) chatPrompt(text string) string {
 		hist = hist[:len(hist)-1] // 最後一則就是這句，下面另外寫
 	}
 	var recent []chatMsg
-	for i := len(hist) - 1; i >= 0 && len(recent) < min(p.cfg.Chat.History, maxChatLog/2)*2; i-- {
+	for i := len(hist) - 1; i >= 0 && len(recent) < p.cfg.Chat.History*2; i-- {
 		if !hist[i].Failed {
 			recent = append(recent, hist[i])
 		}
@@ -352,11 +359,7 @@ func hiddenProc() *syscall.SysProcAttr {
 // scheduleMurmur 依設定排下一次自動碎碎念；設定變了就重排。
 func (p *pet) scheduleMurmur() {
 	c := p.cfg.Chat
-	lo, hi := min(max(c.MurmurMin, 1), 1440), min(max(c.MurmurMax, 1), 1440)
-	if lo > hi {
-		lo, hi = hi, lo
-	}
-	p.murmurIn(time.Duration((lo + rand.Float64()*(hi-lo)) * float64(time.Minute)))
+	p.murmurIn(time.Duration((c.MurmurMin + rand.Float64()*(c.MurmurMax-c.MurmurMin)) * float64(time.Minute)))
 }
 
 func (p *pet) murmurIn(d time.Duration) {

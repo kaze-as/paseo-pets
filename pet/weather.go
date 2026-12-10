@@ -31,7 +31,7 @@ var (
 func (p *pet) showWeather() {
 	p.noteSeq++
 	seq := p.noteSeq
-	p.note.Set("查詢天氣中…")
+	p.note.Set(petNote{text: "查詢天氣中…"})
 	p.popBubble(weatherShow)
 	go func() {
 		text, code, err := currentWeather()
@@ -42,7 +42,7 @@ func (p *pet) showWeather() {
 			if seq != p.noteSeq {
 				return
 			}
-			p.note.Set(text)
+			p.note.Set(petNote{text: text})
 			d := weatherShow
 			// 下雪就堆雪人（閒著時才播）。
 			if err == nil && snowy(code) && p.idle() && p.grab == nil && p.flight == nil {

@@ -45,14 +45,6 @@ const (
 	Failed  State = "failed"
 )
 
-func (s State) valid() bool {
-	switch s {
-	case Idle, Working, Waiting, Done, Failed:
-		return true
-	}
-	return false
-}
-
 // staleAfter：這麼久沒收到狀態就回到閒置。插件每 30 秒重送一次。
 const staleAfter = 90 * time.Second
 
@@ -76,8 +68,10 @@ type pet struct {
 	bubble     *ui.Signal[bool]     // 是否顯示額度泡泡
 	usageShown bool                 // 右鍵「顯示額度」後暫時顯示
 	usageHide  *time.Timer
-	note       *ui.Signal[string] // 不是空字串時泡泡改顯示這段文字（天氣），一行一列
-	noteSeq    int                // 每次右鍵顯示都加一，舊的天氣查詢回來就丟掉
+	note       *ui.Signal[petNote]
+	noteSeq    int // 讓較晚回來的查詢或語音沿用正確的泡泡
+	reply      *mygo.Window
+	replyBelow *ui.Signal[bool]
 
 	balanceTier int       // 上次的額度檔位，-1 表示還沒有
 	balanceDue  bool      // 有額度動畫等著播
@@ -105,17 +99,18 @@ type pet struct {
 
 func newPet() *pet {
 	return &pet{
-		cfg:      loadConfig(),
-		clip:     ui.NewSignal[*ui.VideoPlayer](nil),
-		mirrored: ui.NewSignal(false),
-		size:     ui.NewSignal(0),
-		squash:   ui.NewSignal(squash{}),
-		usage:    ui.NewSignal[*[]Usage](nil),
-		bubble:   ui.NewSignal(false),
-		note:     ui.NewSignal(""),
-		reported: Idle,
-		chat:     loadChat(),
-		chatVer:  ui.NewSignal(0),
+		cfg:        loadConfig(),
+		clip:       ui.NewSignal[*ui.VideoPlayer](nil),
+		mirrored:   ui.NewSignal(false),
+		size:       ui.NewSignal(0),
+		squash:     ui.NewSignal(squash{}),
+		usage:      ui.NewSignal[*[]Usage](nil),
+		bubble:     ui.NewSignal(false),
+		note:       ui.NewSignalFunc(petNote{}, nil),
+		replyBelow: ui.NewSignal(false),
+		reported:   Idle,
+		chat:       loadChat(),
+		chatVer:    ui.NewSignal(0),
 
 		balanceTier: -1,
 	}
@@ -123,9 +118,9 @@ func newPet() *pet {
 
 func (p *pet) attach(win *mygo.Window) {
 	p.win = win
-	if err := os.MkdirAll(stickerDir(), 0o755); err != nil {
-		log.Printf("無法建立貼圖資料夾：%v", err)
-	}
+	win.OnMove(p.refreshReply)
+	win.OnResize(p.refreshReply)
+	os.MkdirAll(stickerDir(), 0o755)
 	p.applySize()
 	p.updateBubble()
 	p.render()
@@ -198,6 +193,10 @@ func (p *pet) start(name string, loop bool) bool {
 		log.Printf("動畫 %s 解碼失敗：%v", name, err)
 		return false
 	}
+	// 內建素材只循環懸空片段（約 1.47～6.4 秒）。
+	if name == clipDrag && isBuiltinClip(name, data) {
+		d.(*webpAnim).trim(22, 96)
+	}
 	np, err := ui.NewVideoPlayer(d)
 	if err != nil {
 		log.Printf("動畫 %s 無法播放：%v", name, err)
@@ -257,11 +256,8 @@ func (p *pet) next() {
 	if !p.cfg.Autonomous {
 		return
 	}
-	lo, hi := max(p.cfg.Rest.Min, 0), max(p.cfg.Rest.Max, 0)
-	if lo > hi {
-		lo, hi = hi, lo
-	}
-	d := time.Duration((lo + rand.Float64()*(hi-lo)) * float64(time.Second))
+	r := p.cfg.Rest
+	d := time.Duration((r.Min + rand.Float64()*(r.Max-r.Min)) * float64(time.Second))
 	seq := p.restSeq
 	time.AfterFunc(d, func() {
 		p.win.Update(func() {
@@ -288,12 +284,12 @@ func (p *pet) act() {
 	}
 	total := 0
 	for _, k := range kinds {
-		total += max(k.weight, 0)
+		total += k.weight
 	}
 	if total > 0 {
 		r := rand.IntN(total)
 		for _, k := range kinds {
-			if r -= max(k.weight, 0); r < 0 {
+			if r -= k.weight; r < 0 {
 				if k.run() {
 					return
 				}
@@ -509,7 +505,7 @@ func (p *pet) clipView(c *ui.Context) {
 				}
 			}
 			m.Separator()
-			m.Item("取名…（" + p.name() + "）").OnClick(p.openRename)
+			m.Item("取名…（" + p.cfg.Name + "）").OnClick(p.openRename)
 			m.Item("自主活動").Checked(p.cfg.Autonomous).OnClick(func() { p.setAutonomous(!p.cfg.Autonomous) })
 			m.Item("自主活動頻率…").OnClick(p.openSettings)
 			m.Item("對話設定…").OnClick(p.openChatSettings)
