@@ -51,6 +51,9 @@ const staleAfter = 90 * time.Second
 type pet struct {
 	win      *mygo.Window
 	cfg      Config
+	lay      layout
+	mini     bool   // 小桌寵：只有拖曳甩拋、點擊反應、自主走路與狀態動畫
+	agentID  string // 小桌寵跟隨的 agent；空的是手動新增的
 	clip     *ui.Signal[*ui.VideoPlayer]
 	clipName string
 	mirrored *ui.Signal[bool] // 素材預設面向左；面向右時水平翻轉
@@ -98,8 +101,15 @@ type pet struct {
 }
 
 func newPet() *pet {
+	p := newPetWith(loadConfig())
+	p.chat = loadChat()
+	return p
+}
+
+func newPetWith(cfg Config) *pet {
 	return &pet{
-		cfg:        loadConfig(),
+		cfg:        cfg,
+		lay:        newLayout(cfg.Size),
 		clip:       ui.NewSignal[*ui.VideoPlayer](nil),
 		mirrored:   ui.NewSignal(false),
 		size:       ui.NewSignal(0),
@@ -109,22 +119,49 @@ func newPet() *pet {
 		note:       ui.NewSignalFunc(petNote{}, nil),
 		replyBelow: ui.NewSignal(false),
 		reported:   Idle,
-		chat:       loadChat(),
 		chatVer:    ui.NewSignal(0),
 
 		balanceTier: -1,
 	}
 }
 
-func (p *pet) attach(win *mygo.Window) {
+// open 開桌寵視窗；stateKey 非空時記住位置（只有主桌寵）。
+func (p *pet) open(pos *mygo.Point, stateKey string) {
+	win := mygo.NewWindow(mygo.WindowOptions{
+		Title: "Pets", Width: p.lay.w, Height: p.lay.h, Position: pos,
+		Frameless: true, Transparent: true, AlwaysOnTop: true, SkipTaskbar: true,
+		DisableResize: true, DisableShadow: true,
+		StateKey: stateKey,
+		Content:  ui.View(p.view),
+	})
 	p.win = win
 	win.OnMove(p.refreshReply)
 	win.OnResize(p.refreshReply)
-	os.MkdirAll(stickerDir(), 0o755)
 	p.applySize()
 	p.updateBubble()
 	p.render()
-	p.scheduleMurmur()
+	if !p.mini {
+		os.MkdirAll(stickerDir(), 0o755)
+		p.scheduleMurmur()
+	}
+}
+
+// close 收起小桌寵並停掉它的計時。
+func (p *pet) close() {
+	p.restSeq++ // 作廢發呆計時
+	p.stopWalk()
+	p.stopFlight()
+	if p.grab != nil {
+		close(p.grab.done)
+		p.grab = nil
+	}
+	if p.stale != nil {
+		p.stale.Stop()
+	}
+	if p.reply != nil {
+		p.reply.Close()
+	}
+	p.win.Close()
 }
 
 // report 套用插件送來的狀態（在 UI 執行緒呼叫）。
@@ -383,7 +420,7 @@ func (p *pet) move() bool {
 		return false
 	}
 	act := acts[rand.IntN(len(acts))]
-	w := planWalk(p.win, act.params(p.cfg.Moves.Default), p.mirrored.Peek())
+	w := planWalk(p.win, p.lay, act.params(p.cfg.Moves.Default), p.mirrored.Peek())
 	if w == nil {
 		return p.turn()
 	}
@@ -431,20 +468,21 @@ func (p *pet) setPetSize(w int) {
 // applySize 依設定調整視窗大小，腳底維持在畫面同一處；也把跑到工作區外的角色拉回來。
 // 視窗狀態會記住上次的尺寸，所以啟動時也要呼叫。
 func (p *pet) applySize() {
-	p.cfg.Size = setSize(p.cfg.Size)
+	l := newLayout(p.cfg.Size)
+	p.cfg.Size, p.lay = l.w, l
 	x, y := p.win.Position()
-	if w, h := p.win.Size(); w != winW || h != winH {
+	if w, h := p.win.Size(); w != l.w || h != l.h {
 		p.stopWalk()
 		p.stopFlight()
-		x += (w - winW) / 2
-		y += feetY(w) - feetY(winW)
-		p.win.SetSize(winW, winH)
+		x += (w - l.w) / 2
+		y += newLayout(w).feet() - l.feet()
+		p.win.SetSize(l.w, l.h)
 	}
-	wa := workAreaFor(mygo.Rectangle{X: x, Y: y, Width: winW, Height: winH})
-	y = min(y, wa.Y+wa.Height-character.Y-character.Height)
+	wa := workAreaFor(mygo.Rectangle{X: x, Y: y, Width: l.w, Height: l.h})
+	y = min(y, wa.Y+wa.Height-l.feet())
 	p.win.SetPosition(x, y)
-	p.win.SetInputRegion([]mygo.Rectangle{character})
-	p.size.Set(winW)
+	p.win.SetInputRegion([]mygo.Rectangle{l.char})
+	p.size.Set(l.w)
 }
 
 // reload 重新讀設定並從待機重新開始。
@@ -487,12 +525,23 @@ func (p *pet) clipView(c *ui.Context) {
 		dir = -1
 	}
 	// 以角色腳底中央為基準壓扁，撞地時腳不會離地。
-	ox := float32(character.X+character.Width/2) / float32(winW)
-	oy := float32(character.Y-bubbleH+character.Height) / float32(clipH)
-	ui.Video(cp).Fit(ui.Contain).Style(s.Width(winW), s.Height(clipH),
+	l := p.lay
+	ox := float32(l.char.X+l.char.Width/2) / float32(l.w)
+	oy := float32(l.feet()-bubbleH) / float32(l.clipH)
+	ui.Video(cp).Fit(ui.Contain).Style(s.Width(l.w), s.Height(l.clipH),
 		s.Origin(ox, oy), s.ScaleX(float32(dir*(1+sq.x))), s.ScaleY(float32(1+sq.y))).
 		OnPointer(p.onPointer).
 		ContextMenu(func(m *ui.Menu) {
+			// 小桌寵的設定是主桌寵的複本，不能存檔，所以只給新增與關閉。
+			m.Item("新增桌寵").OnClick(func() {
+				pack.addManual()
+				pack.saveCount()
+			})
+			if p.mini {
+				m.Item("關閉這隻").OnClick(func() { pack.remove(p) })
+				return
+			}
+			m.Separator()
 			m.Item("顯示額度").OnClick(p.showUsage)
 			m.Item("查詢天氣").OnClick(p.showWeather)
 			m.Item("碎碎念").OnClick(func() { p.murmur(true) })
@@ -511,7 +560,7 @@ func (p *pet) clipView(c *ui.Context) {
 			m.Item("對話設定…").OnClick(p.openChatSettings)
 			m.Submenu("大小", func(m *ui.Menu) {
 				for _, o := range sizeOptions {
-					m.Item(fmt.Sprintf("%s（%d px）", o.label, o.width)).Radio(winW == o.width).OnClick(func() { p.setPetSize(o.width) })
+					m.Item(fmt.Sprintf("%s（%d px）", o.label, o.width)).Radio(l.w == o.width).OnClick(func() { p.setPetSize(o.width) })
 				}
 			})
 			m.Item("甩拋").Checked(p.cfg.Physics.Throw).OnClick(func() {

@@ -20,23 +20,23 @@ type walk struct {
 }
 
 // planWalk 依方向與螢幕邊界規劃一段路；走不到最短距離時回傳 nil。
-func planWalk(win *mygo.Window, prm MoveParams, facingRight bool) *walk {
+func planWalk(win *mygo.Window, l layout, prm MoveParams, facingRight bool) *walk {
 	b := win.Bounds()
 	wa := workAreaFor(b)
 	from := mygo.Point{X: b.X, Y: b.Y}
 	// 邊界以角色本身計算，不是整個視窗。
-	edgeX := wa.X - character.X
-	edgeRight := wa.X + wa.Width - character.X - character.Width
+	edgeX := wa.X - l.char.X
+	edgeRight := wa.X + wa.Width - l.char.X - l.char.Width
 	margin := int(prm.Margin)
-	low := mygo.Point{X: max(edgeX, min(from.X, edgeX+margin)), Y: wa.Y - character.Y}
-	high := mygo.Point{X: min(edgeRight, max(from.X, edgeRight-margin)), Y: wa.Y + wa.Height - character.Y - character.Height}
+	low := mygo.Point{X: max(edgeX, min(from.X, edgeX+margin)), Y: wa.Y - l.char.Y}
+	high := mygo.Point{X: min(edgeRight, max(from.X, edgeRight-margin)), Y: wa.Y + wa.Height - l.char.Y - l.char.Height}
 	forward := -1.0
 	if facingRight {
 		forward = 1
 	}
 	// 有水平分量的方向仍配合素材的朝向。
 	directions := [][2]float64{{forward, 0}, {0, -1}, {0, 1}, {forward, -1}, {forward, 1}}
-	k := sizeScale()
+	k := l.scale()
 	dist := (prm.MinDist + rand.Float64()*(prm.MaxDist-prm.MinDist)) * k
 	for _, i := range rand.Perm(len(directions)) {
 		dir := directions[i]

@@ -158,7 +158,7 @@ func (p *pet) updateBubble() {
 
 // bubbleView 畫在角色頭頂上方的額度泡泡。
 func (p *pet) bubbleView() {
-	ui.Box().Style(s.Width(winW), s.Height(bubbleH), s.Justify(s.End), s.Align(s.Center), s.PaddingBottom(2)).
+	ui.Box().Style(s.Width(p.lay.w), s.Height(bubbleH), s.Justify(s.End), s.Align(s.Center), s.PaddingBottom(2)).
 		Children(func() {
 			ui.Dynamic(func() {
 				if !p.bubble.Get() {
@@ -169,7 +169,7 @@ func (p *pet) bubbleView() {
 				if note.speech {
 					return
 				}
-				ui.Column().Style(s.Background(bubbleBg), s.Radius(8), s.PaddingX(8), s.PaddingY(4), s.Gap(1), s.MaxWidth(min(bubbleW, winW))).
+				ui.Column().Style(s.Background(bubbleBg), s.Radius(8), s.PaddingX(8), s.PaddingY(4), s.Gap(1), s.MaxWidth(min(bubbleW, p.lay.w))).
 					Children(func() {
 						if note.text != "" {
 							// 長句會換行，放不下的部分在對話視窗看得到。

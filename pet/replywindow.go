@@ -24,10 +24,10 @@ func (p *pet) refreshReply() {
 
 	pet := p.win.Bounds()
 	area := workAreaFor(pet)
-	x := pet.X + character.X + character.Width/2 - replyBubbleWidth/2
+	x := pet.X + p.lay.char.X + p.lay.char.Width/2 - replyBubbleWidth/2
 	x = max(area.X, min(x, area.X+area.Width-replyBubbleWidth))
-	head := pet.Y + character.Y
-	feet := head + character.Height
+	head := pet.Y + p.lay.char.Y
+	feet := head + p.lay.char.Height
 	y := head - replyBubbleHeight
 	below := y < area.Y && area.Y+area.Height-feet > head-area.Y
 	if below {

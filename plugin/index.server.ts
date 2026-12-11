@@ -39,7 +39,7 @@ export default function contribute(server: PluginServerContext) {
       const res = await fetch(`${PET_URL}/state`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ state: tracker.state(), usage }),
+        body: JSON.stringify({ state: tracker.state(), usage, agents: tracker.agentStates() }),
         signal: AbortSignal.timeout(2_000),
       });
       return res.ok;
@@ -85,8 +85,14 @@ export default function contribute(server: PluginServerContext) {
       tracker.permissionResolved(agent.id, requestId);
       send();
     }),
+    server.addHook("agent.create.after", async ({ agent }, ctx) => {
+      paseo ??= ctx?.paseo;
+      if (agent.background) return;
+      tracker.seen(agent.id);
+      send();
+    }),
     server.addHook("agent.close.after", async ({ agent }) => {
-      tracker.removeAgent(agent.id);
+      tracker.closed(agent.id);
       send();
     }),
     server.addHook("agent.archive.after", async ({ agent }) => {

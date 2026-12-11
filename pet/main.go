@@ -6,7 +6,6 @@ import (
 	"os"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 )
 
 const (
@@ -18,34 +17,31 @@ const (
 	bubbleW          = 240 // 泡泡最寬
 )
 
-// 依寬度算出的尺寸，setSize 設定。
-var (
-	winW, winH, clipH int
-	// character 是角色在視窗內的大致範圍，只有這裡接收滑鼠，其他地方點擊穿透。
-	character mygo.Rectangle
-)
+// layout 是某個寬度下的視窗與角色尺寸。
+type layout struct {
+	w, h, clipH int
+	// char 是角色在視窗內的大致範圍，只有這裡接收滑鼠，其他地方點擊穿透。
+	char mygo.Rectangle
+}
 
-// setSize 依寬度設定視窗與角色尺寸，回傳實際採用的寬度。
-func setSize(w int) int {
+func newLayout(w int) layout {
 	if w == 0 {
 		w = defaultSize
 	}
 	w = min(max(w, minSize), maxSize)
-	winW = w
-	clipH = (clipH0*w + clipW/2) / clipW
-	winH = bubbleH + clipH
-	character = mygo.Rectangle{X: scaled(120, w), Y: bubbleH + scaled(14, w), Width: scaled(160, w), Height: scaled(206, w)}
-	return w
+	clipH := (clipH0*w + clipW/2) / clipW
+	return layout{w: w, h: bubbleH + clipH, clipH: clipH,
+		char: mygo.Rectangle{X: scaled(120, w), Y: bubbleH + scaled(14, w), Width: scaled(160, w), Height: scaled(206, w)}}
 }
 
 // scaled 把預設大小（400 寬）時的數值換算成寬度 w 時的數值。
 func scaled(v, w int) int { return (v*w + defaultSize/2) / defaultSize }
 
-// feetY 是寬度 w 時角色腳底在視窗內的高度。
-func feetY(w int) int { return bubbleH + scaled(14, w) + scaled(206, w) }
+// feet 是角色腳底在視窗內的高度。
+func (l layout) feet() int { return l.char.Y + l.char.Height }
 
-// sizeScale 是目前大小相對預設大小的比例，走路距離等跟著縮放。
-func sizeScale() float64 { return float64(winW) / defaultSize }
+// scale 是相對預設大小的比例，走路距離等跟著縮放。
+func (l layout) scale() float64 { return float64(l.w) / defaultSize }
 
 func main() {
 	mygo.App.SetName("Pets")
@@ -56,37 +52,27 @@ func main() {
 	}
 
 	p := newPet()
-	setSize(p.cfg.Size)
+	pack.main = p
 
 	mygo.App.WhenReady(func() {
-		opts := mygo.WindowOptions{
-			Title:         "Pets",
-			Width:         winW,
-			Height:        winH,
-			Frameless:     true,
-			Transparent:   true,
-			AlwaysOnTop:   true,
-			SkipTaskbar:   true,
-			DisableResize: true,
-			DisableShadow: true,
-			StateKey:      "pet",
-			Content:       ui.View(p.view),
-		}
 		// 沒有記住的位置時，放在主螢幕右下角。
 		wa := mygo.Screen.PrimaryDisplay().WorkArea
-		opts.Position = &mygo.Point{X: wa.X + wa.Width - winW - 24, Y: wa.Y + wa.Height - winH}
+		p.open(&mygo.Point{X: wa.X + wa.Width - p.lay.w - 24, Y: wa.Y + wa.Height - p.lay.h}, "pet")
+		for range p.cfg.ExtraPets {
+			pack.addManual()
+		}
 
-		win := mygo.NewWindow(opts)
-		p.attach(win)
-
-		serve(addr, func(s State, u *[]Usage) {
-			win.Update(func() {
+		serve(addr, func(s State, u *[]Usage, agents map[string]State) {
+			p.win.Update(func() {
 				if u != nil {
 					p.usage.Set(u)
 				}
 				p.report(s)
 				if u != nil {
 					p.checkBalance(*u)
+				}
+				if agents != nil {
+					pack.sync(agents)
 				}
 			})
 		})

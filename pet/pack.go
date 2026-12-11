@@ -1,0 +1,95 @@
+package main
+
+import (
+	"math/rand/v2"
+	"slices"
+
+	"github.com/egoist/mygo"
+)
+
+// miniSize 是小桌寵的寬度。
+const miniSize = 300
+
+// herd 管主桌寵以外的小桌寵：每個 Paseo agent 一隻，另加右鍵手動新增的。
+type herd struct {
+	main   *pet
+	agents map[string]*pet // agent id → 小桌寵
+	closed map[string]bool // 使用者手動關掉的 agent，不再自動開
+	manual []*pet
+}
+
+var pack = &herd{agents: map[string]*pet{}, closed: map[string]bool{}}
+
+// sync 依插件送來的 agent 清單開關小桌寵並更新各自狀態；清單沒有的（已歸檔）就關掉。
+func (h *herd) sync(agents map[string]State) {
+	for id, p := range h.agents {
+		if _, ok := agents[id]; !ok {
+			delete(h.agents, id)
+			p.close()
+		}
+	}
+	for id := range h.closed {
+		if _, ok := agents[id]; !ok {
+			delete(h.closed, id)
+		}
+	}
+	for id, st := range agents {
+		if h.closed[id] {
+			continue
+		}
+		p := h.agents[id]
+		if p == nil {
+			p = h.newMini()
+			p.agentID = id
+			h.agents[id] = p
+		}
+		p.report(st)
+	}
+}
+
+// all 是畫面上所有桌寵，含主桌寵。
+func (h *herd) all() []*pet {
+	pets := append([]*pet{h.main}, h.manual...)
+	for _, p := range h.agents {
+		pets = append(pets, p)
+	}
+	return pets
+}
+
+// addManual 右鍵「新增桌寵」：多一隻自由活動的小桌寵，數量記在設定裡。
+func (h *herd) addManual() {
+	h.manual = append(h.manual, h.newMini())
+}
+
+// remove 右鍵「關閉這隻」。
+func (h *herd) remove(p *pet) {
+	if p.agentID != "" {
+		h.closed[p.agentID] = true
+		delete(h.agents, p.agentID)
+	} else {
+		h.manual = slices.DeleteFunc(h.manual, func(q *pet) bool { return q == p })
+		h.saveCount()
+	}
+	p.close()
+}
+
+func (h *herd) saveCount() {
+	h.main.cfg.ExtraPets = len(h.manual)
+	saveConfig(h.main.cfg)
+}
+
+// newMini 在主桌寵所在螢幕的底部隨機位置開一隻小桌寵，設定沿用主桌寵但不碎碎念、不播額度。
+func (h *herd) newMini() *pet {
+	cfg := h.main.cfg
+	cfg.Size = miniSize
+	cfg.Chat.Murmur = false
+	cfg.Usage = UsageManual
+	cfg.Balance = nil
+	p := newPetWith(cfg)
+	p.mini = true
+	wa := workAreaFor(h.main.win.Bounds())
+	c := p.lay.char
+	x := wa.X - c.X + rand.IntN(max(wa.Width-c.Width, 1))
+	p.open(&mygo.Point{X: x, Y: wa.Y + wa.Height - p.lay.feet()}, "")
+	return p
+}

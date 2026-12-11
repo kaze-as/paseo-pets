@@ -203,17 +203,18 @@ func (p *pet) stepFlight(f *flight) {
 
 	if !f.landed {
 		// 邊界以角色本身計算，不是整個視窗。
-		wa := workAreaFor(mygo.Rectangle{X: int(f.x), Y: int(f.y), Width: winW, Height: winH})
-		minX := float64(wa.X - character.X)
-		maxX := float64(wa.X + wa.Width - character.X - character.Width)
-		minY := float64(wa.Y - character.Y)
-		maxY := float64(wa.Y + wa.Height - character.Y - character.Height)
+		wa := workAreaFor(mygo.Rectangle{X: int(f.x), Y: int(f.y), Width: p.lay.w, Height: p.lay.h})
+		minX := float64(wa.X - p.lay.char.X)
+		maxX := float64(wa.X + wa.Width - p.lay.char.X - p.lay.char.Width)
+		minY := float64(wa.Y - p.lay.char.Y)
+		maxY := float64(wa.Y + wa.Height - p.lay.char.Y - p.lay.char.Height)
 
 		if !f.grounded {
 			f.vy += ph.Gravity * dt
 		}
 		f.x += f.vx * dt
 		f.y += f.vy * dt
+		p.collide(f)
 
 		if f.x < minX || f.x > maxX {
 			f.x = math.Max(minX, math.Min(maxX, f.x))
@@ -252,6 +253,58 @@ func (p *pet) stepFlight(f *flight) {
 	}
 	if f.landed && f.squashLeft == 0 {
 		p.land(f)
+	}
+}
+
+// body 是角色的碰撞圓：角色中心與半徑。
+func (p *pet) body(x, y float64) (float64, float64, float64) {
+	c := p.lay.char
+	return x + float64(c.X+c.Width/2), y + float64(c.Y+c.Height/2), float64(c.Width) / 2
+}
+
+// collide 讓飛行中的桌寵撞到其他桌寵時互相彈開，依大小分配動量；被撞的會跟著飛出去。
+func (p *pet) collide(f *flight) {
+	ax, ay, ar := p.body(f.x, f.y)
+	for _, q := range pack.all() {
+		if q == p || q.grab != nil {
+			continue
+		}
+		wx, wy := q.win.Position()
+		qx, qy := float64(wx), float64(wy)
+		if q.flight != nil {
+			qx, qy = q.flight.x, q.flight.y
+		}
+		bx, by, br := q.body(qx, qy)
+		dx, dy := bx-ax, by-ay
+		d := math.Hypot(dx, dy)
+		if d == 0 || d >= ar+br {
+			continue
+		}
+		nx, ny := dx/d, dy/d
+		var ux, uy float64
+		if q.flight != nil {
+			ux, uy = q.flight.vx, q.flight.vy
+		}
+		rel := (f.vx-ux)*nx + (f.vy-uy)*ny
+		if rel <= 0 {
+			continue // 已經在分開
+		}
+		ma, mb := ar*ar, br*br
+		k := (1 + p.cfg.Physics.Restitution) * rel / (ma + mb)
+		f.vx, f.vy = f.vx-k*mb*nx, f.vy-k*mb*ny
+		ux, uy = ux+k*ma*nx, uy+k*ma*ny
+		// 推開重疊的部分，免得黏在一起
+		f.x, f.y = f.x-nx*(ar+br-d), f.y-ny*(ar+br-d)
+		f.grounded = false
+		wall := math.Abs(nx) > math.Abs(ny)
+		p.hit(f, rel, wall)
+		if q.flight == nil {
+			q.stopWalk()
+			q.fling(ux, uy)
+		} else {
+			q.flight.vx, q.flight.vy, q.flight.grounded, q.flight.landed = ux, uy, false, false
+		}
+		q.hit(q.flight, rel, wall)
 	}
 }
 

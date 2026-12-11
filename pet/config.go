@@ -14,6 +14,8 @@ import (
 type Config struct {
 	// Size 是桌寵寬度（px，200~800），高度依比例；0 = 預設 400。
 	Size int `json:"size"`
+	// ExtraPets 是右鍵「新增桌寵」加的小桌寵數量，啟動時恢復。
+	ExtraPets int `json:"extraPets"`
 	// Name 是桌寵的名字，對話視窗與人設裡的 {name} 會用到。
 	Name string `json:"name"`
 	// Autonomous 為 false 時只原地播待機動畫。
