@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"math/rand/v2"
 	"slices"
 
@@ -16,12 +17,32 @@ type herd struct {
 	agents map[string]*pet // agent id → 小桌寵
 	closed map[string]bool // 使用者手動關掉的 agent，不再自動開
 	manual []*pet
+	states map[string]State // 上次收到的各 agent 狀態；nil 表示還沒同步過
 }
 
 var pack = &herd{agents: map[string]*pet{}, closed: map[string]bool{}}
 
 // sync 依插件送來的 agent 清單開關小桌寵並更新各自狀態；清單沒有的（已歸檔）就關掉。
+// 狀態有變的 agent 會說一句台詞（剛啟動的第一次同步不說，免得一口氣念一堆）。
 func (h *herd) sync(agents map[string]State) {
+	changed := map[string]State{}
+	if h.states != nil {
+		for id, st := range agents {
+			prev, ok := h.states[id]
+			if !ok {
+				prev = Idle
+			}
+			if st != prev {
+				changed[id] = st
+			}
+		}
+	}
+	h.states = maps.Clone(agents)
+	if h.states == nil {
+		h.states = map[string]State{}
+	}
+	defer h.announceAgents(changed)
+
 	for id, p := range h.agents {
 		if _, ok := agents[id]; !ok {
 			delete(h.agents, id)
@@ -72,6 +93,23 @@ func (h *herd) remove(p *pet) {
 	}
 	p.close()
 }
+
+// removeAll 右鍵「關閉所有小桌寵」：手動新增的全關，agent 的也關掉且不再自動開（直到該 agent 歸檔）。
+func (h *herd) removeAll() {
+	for id, p := range h.agents {
+		h.closed[id] = true
+		p.close()
+	}
+	clear(h.agents)
+	for _, p := range h.manual {
+		p.close()
+	}
+	h.manual = nil
+	h.saveCount()
+}
+
+// count 是小桌寵數量。
+func (h *herd) count() int { return len(h.agents) + len(h.manual) }
 
 func (h *herd) saveCount() {
 	h.main.cfg.ExtraPets = len(h.manual)

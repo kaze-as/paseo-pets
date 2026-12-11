@@ -66,6 +66,7 @@ type pet struct {
 	grab     *grab   // 正在按住角色
 	flight   *flight // 甩出去還在飛
 	squash   *ui.Signal[squash]
+	pokeSeq  int // 點擊壓扁動畫的序號；新的點擊、抓起或飛行會讓舊的作廢
 
 	usage      *ui.Signal[*[]Usage] // nil 表示還沒收到
 	bubble     *ui.Signal[bool]     // 是否顯示額度泡泡
@@ -158,6 +159,11 @@ func (p *pet) close() {
 	if p.stale != nil {
 		p.stale.Stop()
 	}
+	if p.usageHide != nil {
+		p.usageHide.Stop()
+		p.usageHide = nil
+	}
+	p.noteSeq++ // 作廢還在等的語音計時
 	if p.reply != nil {
 		p.reply.Close()
 	}
@@ -537,6 +543,9 @@ func (p *pet) clipView(c *ui.Context) {
 				pack.addManual()
 				pack.saveCount()
 			})
+			if n := pack.count(); n > 0 {
+				m.Item(fmt.Sprintf("關閉所有小桌寵（%d）", n)).OnClick(pack.removeAll)
+			}
 			if p.mini {
 				m.Item("關閉這隻").OnClick(func() { pack.remove(p) })
 				return

@@ -32,6 +32,7 @@ func (p *pet) openChatSettings() {
 	stickerOn := ui.NewSignal(c.Stickers)
 	stickerLimit := ui.NewSignal(float64(c.StickerLimit))
 	speakOn, speakMurmur := ui.NewSignal(c.Speak), ui.NewSignal(c.SpeakMurmur)
+	speakStates := ui.NewSignal(c.SpeakStates)
 	volume := ui.NewSignal(c.Volume)
 	// 音色下拉選單顯示中文名稱；config.json 裡自訂的其他音色就直接顯示名稱
 	voiceNames := make([]string, 0, len(voices)+1)
@@ -107,6 +108,7 @@ func (p *pet) openChatSettings() {
 			cfg.Chat.Stickers = stickerOn.Peek()
 			cfg.Chat.StickerLimit = int(math.Round(stickerLimit.Peek()))
 			cfg.Chat.Speak, cfg.Chat.SpeakMurmur = speakOn.Peek(), speakMurmur.Peek()
+			cfg.Chat.SpeakStates = speakStates.Peek()
 			cfg.Chat.Volume = math.Round(volume.Peek()*100) / 100
 			cfg.Chat.Voice = voiceID()
 			saveConfig(cfg)
@@ -181,6 +183,7 @@ func (p *pet) openChatSettings() {
 
 				ui.Checkbox(speakOn, "念出對話回覆與手動碎碎念")
 				ui.Checkbox(speakMurmur, "自動碎碎念也念")
+				ui.Checkbox(speakStates, "念出工作狀態台詞")
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 					label("音色")
 					ui.Select(voice, voiceNames)

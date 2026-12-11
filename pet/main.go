@@ -67,7 +67,11 @@ func main() {
 				if u != nil {
 					p.usage.Set(u)
 				}
+				prev := p.reported
 				p.report(s)
+				if agents == nil && s != prev {
+					p.announceState(s) // 舊版插件沒有 agent 清單，由主桌寵自己說
+				}
 				if u != nil {
 					p.checkBalance(*u)
 				}

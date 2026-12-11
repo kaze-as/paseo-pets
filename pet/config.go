@@ -33,6 +33,8 @@ type Config struct {
 	// States 是插件回報 working／waiting／done／failed 時播的動畫；
 	// working／waiting 有多段時一段播完接下一段，只有一段就循環。
 	States map[State][]string `json:"states"`
+	// StateLines 是切到各工作狀態時隨機說的台詞（小桌寵冒文字、主桌寵念出來）；留空的狀態不說話。
+	StateLines map[State][]string `json:"stateLines"`
 	// Sleep 是右鍵「睡覺」：先播 start，再循環 loop，叫醒時播 end；loop 留空就沒有睡覺。
 	Sleep Sleep `json:"sleep"`
 	// Clicks 是左鍵點擊角色時隨機播放的反應；留空則不反應。
@@ -68,6 +70,7 @@ type Chat struct {
 	StickerLimit int      `json:"stickerLimit"` // 每則回覆最多配幾張圖
 	Speak        bool     `json:"speak"`        // 念出對話回覆與手動碎碎念
 	SpeakMurmur  bool     `json:"speakMurmur"`  // 自動碎碎念也念
+	SpeakStates  bool     `json:"speakStates"`  // 念出工作狀態台詞
 	Voice        string   `json:"voice"`        // Edge 線上語音的音色，例如 zh-CN-XiaoyiNeural；空的 = 曉伊
 	Volume       float64  `json:"volume"`       // 音量 0~1
 	Talks        []string `json:"talks"`        // 說話時隨機播的動畫
@@ -206,6 +209,12 @@ func defaultConfig() Config {
 			Done:    {"工作状态-雀跃庆祝"},
 			Failed:  {"工作状态-垂头叹气冒汗"},
 		},
+		StateLines: map[State][]string{
+			Working: {"收到！開始幫主人處理囉～", "交給我吧，主人稍等一下下！", "努力工作中，主人記得喝口水休息一下～", "好的主人，這就開始動工！"},
+			Waiting: {"主人主人，這邊需要你確認一下喔！", "等一下喔主人，這個操作要你點頭才行～", "主人，有個確認視窗在等你呢！", "卡在確認這一步了，麻煩主人看一下～"},
+			Done:    {"主人，這輪完成囉！快來看看吧～", "大功告成！主人請驗收～", "全部搞定了喔，主人辛苦啦！", "做好囉！主人快來檢查一下吧～"},
+			Failed:  {"嗚……剛剛出了一點狀況，主人來看看吧。", "抱歉主人，這輪好像失敗了……", "哎呀，碰到錯誤了，需要主人幫幫忙！", "出錯了呢……主人別著急，我們一起看看吧。"},
+		},
 		Sleep:  Sleep{Start: []string{"睡觉-开始"}, Loop: []string{"睡觉-循环"}, End: []string{"睡觉-起来"}},
 		Clicks: []string{"点击回应-开心跃动", "点击回应-害羞惊讶", "点击回应-傲娇生气", "点击回应-挠痒咯咯笑", "点击回应-元气挥手"},
 		// 與 dsh-pet 相同：音量 0.5。
@@ -231,7 +240,7 @@ func defaultConfig() Config {
 			Murmur: true, MurmurMin: 20, MurmurMax: 40,
 			History:  10,
 			Stickers: true, StickerLimit: 1,
-			Speak:    true,
+			Speak:    true, SpeakStates: true,
 			Volume:   0.8,
 			Talks:    []string{"碎碎念-擦桌碎碎念", "碎碎念-发呆碎碎念", "碎碎念-对屏碎碎念"},
 			FontSize: 15,

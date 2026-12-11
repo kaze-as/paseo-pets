@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"log"
 	"syscall"
-	"time"
 	"unsafe"
 )
 
@@ -23,24 +22,21 @@ const (
 	sndAsync     = 0x0001
 	sndNoDefault = 0x0002
 	sndMemory    = 0x0004
-	// 與 dsh-pet 相同：100ms 內只響一次，連點不會疊成噪音。
-	clickThrottle = 100 * time.Millisecond
 )
 
 var (
 	// 非同步播放時 Windows 直接讀這塊記憶體，所以要一直留著。
 	scaledWav    []byte
 	scaledVolume = -1.0
-	lastClickAt  time.Time
 )
 
 // playClick 播點擊音效；音量 0 或關閉時不播。
 func (p *pet) playClick() {
 	vol := p.cfg.ClickVolume
-	if !p.cfg.ClickSound || vol == 0 || time.Since(lastClickAt) < clickThrottle {
+	if !p.cfg.ClickSound || vol <= 0 {
 		return
 	}
-	lastClickAt = time.Now()
+	vol = min(vol, 1)
 	if vol != scaledVolume {
 		scaledWav, scaledVolume = withVolume(clickWav, vol), vol
 	}

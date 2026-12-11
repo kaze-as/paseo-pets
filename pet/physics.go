@@ -2,6 +2,7 @@ package main
 
 import (
 	"math"
+	"sync"
 	"syscall"
 	"time"
 
@@ -10,8 +11,11 @@ import (
 )
 
 const (
-	dragSlop      = 4.0 // 按下後移動超過這距離才算拖曳，否則是點擊
-	grabHold      = 100 * time.Millisecond
+	dragSlop      = 8.0                    // 按下後移動超過這距離才算拖曳，否則是點擊
+	grabHold      = 250 * time.Millisecond // 原地按住超過這時間才換成被抓起的樣子
+	clickHold     = 500 * time.Millisecond // 沒移動且在這時間內放開都算點擊
+	pokeTime      = 0.2                    // 點擊壓扁回彈秒數
+	pokeSquash    = 0.18                   // 點擊壓扁幅度
 	minThrowSpeed = 250.0  // 放開時低於這速度就放哪停哪
 	maxThrowSpeed = 5000.0 // 甩出速度上限
 	squashSpeed   = 300.0  // 撞擊速度超過才壓扁
@@ -77,6 +81,7 @@ func (p *pet) onPointer(ev ui.PointerEvent) {
 		return
 	}
 	p.stopFlight()
+	p.stopPoke()
 	cx, cy := cursor()
 	wx, wy := p.win.Position()
 	g := &grab{offX: cx - float64(wx), offY: cy - float64(wy), startX: cx, startY: cy, pressedAt: time.Now(), done: make(chan struct{})}
@@ -107,9 +112,14 @@ func (p *pet) stepGrab(g *grab) {
 		p.grab = nil
 		p.updateBubble()
 		close(g.done)
-		if !p.dragging {
+		// 沒移動又很快放開就是點擊（不論是否已顯示抓起的樣子），每次都要響。
+		if !g.moved && time.Since(g.pressedAt) < clickHold {
+			if p.dragging {
+				p.dragging = false
+				p.render()
+			}
 			p.playClick()
-			p.react()
+			p.poke()
 			return
 		}
 		p.dragging = false
@@ -162,6 +172,7 @@ func (g *grab) velocity() (float64, float64) {
 }
 
 func (p *pet) fling(vx, vy float64) {
+	p.pokeSeq++ // 被撞飛時中止點擊壓扁，改由飛行接手變形
 	x, y := p.win.Position()
 	f := &flight{x: float64(x), y: float64(y), vx: vx, vy: vy, last: time.Now(), done: make(chan struct{})}
 	p.flight = f
@@ -326,6 +337,52 @@ func (p *pet) hit(f *flight, speed float64, wall bool) {
 		f.squash = squash{q, -q}
 	}
 	f.squashLeft = squashTime
+}
+
+// poke 是點擊反應：先上下壓扁再回彈，播完才接點擊動畫。
+func (p *pet) poke() {
+	p.pokeSeq++
+	seq := p.pokeSeq
+	start := time.Now()
+	done := make(chan struct{})
+	var once sync.Once
+	stop := func() { once.Do(func() { close(done) }) }
+	go func() {
+		t := time.NewTicker(16 * time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				p.win.Update(func() {
+					if p.pokeSeq != seq { // 被新的點擊、抓起或飛行取代
+						stop()
+						return
+					}
+					k := time.Since(start).Seconds() / pokeTime
+					if k >= 1 {
+						p.pokeSeq++
+						stop()
+						p.squash.Set(squash{})
+						p.react()
+						return
+					}
+					// 半個正弦：壓下去再彈回原狀。
+					q := pokeSquash * math.Sin(math.Pi*k)
+					p.squash.Set(squash{q, -q})
+				})
+			}
+		}
+	}()
+}
+
+// stopPoke 中止還在播的點擊壓扁。
+func (p *pet) stopPoke() {
+	p.pokeSeq++
+	if p.flight == nil {
+		p.squash.Set(squash{})
+	}
 }
 
 func (p *pet) land(f *flight) {
