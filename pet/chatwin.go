@@ -34,6 +34,9 @@ var fontPresets = [][2]string{
 // huninnFont 是內建的 jf open 粉圓（SIL OFL 1.1，見 fonts/OFL-jf-openhuninn.txt）。
 const huninnFont = "jf open huninn"
 
+// oldCandyFont 是舊版內建軟糖體的名稱；設定檔裡若還是它，就當成粉圓。
+const oldCandyFont = "ShangshouSoftCandy"
+
 //go:embed fonts/jf-openhuninn-2.1.ttf
 var huninnTTF []byte
 
@@ -72,6 +75,9 @@ func (p *pet) openChat() {
 		text := input.Peek()
 		input.Set("")
 		p.sendChat(text)
+	}
+	if p.cfg.Chat.Font == oldCandyFont {
+		p.cfg.Chat.Font = huninnFont
 	}
 	size := ui.NewSignal(p.cfg.Chat.FontSize)
 	var fonts []string
