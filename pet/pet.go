@@ -130,7 +130,8 @@ func newPetWith(cfg Config) *pet {
 func (p *pet) open(pos *mygo.Point, stateKey string) {
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title: "Pets", Width: p.lay.w, Height: p.lay.h, Position: pos,
-		Frameless: true, Transparent: true, AlwaysOnTop: true, SkipTaskbar: true,
+		Frameless: true, Transparent: true, AlwaysOnTop: p.cfg.AlwaysOnTop, SkipTaskbar: true,
+		Hidden: hidden,
 		DisableResize: true, DisableShadow: true,
 		StateKey: stateKey,
 		Content:  ui.View(p.view),
@@ -494,6 +495,7 @@ func (p *pet) applySize() {
 // reload 重新讀設定並從待機重新開始。
 func (p *pet) reload() {
 	p.cfg = loadConfig()
+	setTopMost(p.cfg.AlwaysOnTop)
 	p.applySize()
 	clear(stickerCache)
 	p.updateBubble()
@@ -598,6 +600,8 @@ func (p *pet) clipView(c *ui.Context) {
 				saveConfig(p.cfg)
 				p.updateBubble()
 			})
+			m.Item("置頂").Checked(p.cfg.AlwaysOnTop).OnClick(func() { setTopMost(!p.cfg.AlwaysOnTop) })
+			m.Item("隱藏桌寵（從托盤叫回）").OnClick(func() { setHidden(true) })
 			m.Item("重新載入設定").OnClick(p.reload)
 			m.Separator()
 			m.Item("退出").OnClick(func() { mygo.App.Quit() })

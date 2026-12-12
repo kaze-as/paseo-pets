@@ -61,6 +61,7 @@ func main() {
 		for range p.cfg.ExtraPets {
 			pack.addManual()
 		}
+		setupTray()
 
 		serve(addr, func(s State, u *[]Usage, agents map[string]State) {
 			p.win.Update(func() {

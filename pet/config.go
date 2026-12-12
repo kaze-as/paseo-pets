@@ -42,6 +42,8 @@ type Config struct {
 	// ClickSound：點一下角色時播放音效；ClickVolume 是音量 0~1。
 	ClickSound  bool    `json:"clickSound"`
 	ClickVolume float64 `json:"clickVolume"`
+	// AlwaysOnTop：桌寵保持在其他視窗上面（托盤或右鍵「置頂」切換）。
+	AlwaysOnTop bool `json:"alwaysOnTop"`
 	// Physics 是拖曳甩拋的物理參數。
 	Physics Physics `json:"physics"`
 	// Impacts 是甩出去撞到螢幕邊緣時播的動畫；留空則不播。
@@ -220,6 +222,7 @@ func defaultConfig() Config {
 		// 與 dsh-pet 相同：音量 0.5。
 		ClickSound:  true,
 		ClickVolume: 0.5,
+		AlwaysOnTop: true,
 		Physics: Physics{
 			Throw: true, Gravity: 1400, Restitution: 0.78, GroundFriction: 2.5,
 			CeilingBounce: true, ThrowPower: 1, Squash: true,

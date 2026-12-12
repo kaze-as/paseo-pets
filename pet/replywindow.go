@@ -41,7 +41,7 @@ func (p *pet) refreshReply() {
 		p.reply = mygo.NewWindow(mygo.WindowOptions{
 			Title: "Pets 對話泡泡", Parent: p.win,
 			Width: bounds.Width, Height: bounds.Height, Position: &mygo.Point{X: x, Y: y},
-			Hidden: true, Frameless: true, Transparent: true, AlwaysOnTop: true,
+			Hidden: true, Frameless: true, Transparent: true, AlwaysOnTop: p.cfg.AlwaysOnTop,
 			SkipTaskbar: true, DisableShadow: true, DisableResize: true,
 			DisableFocus: true, IgnoreMouseEvents: true,
 			Content: ui.View(func() {
@@ -64,7 +64,7 @@ func (p *pet) refreshReply() {
 	} else if p.reply.Bounds() != bounds {
 		p.reply.SetBounds(bounds)
 	}
-	if !p.reply.IsVisible() {
+	if !hidden && !p.reply.IsVisible() {
 		p.reply.ShowInactive()
 	}
 }
