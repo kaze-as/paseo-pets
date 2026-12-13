@@ -1,8 +1,15 @@
 {
   "id": "paseo-pets",
   "name": "Paseo Pets",
-  "description": "把 agent 狀態送給本機的原生桌寵",
+  "description": "Shows your Paseo agents' state on a native Windows desktop pet.",
+  "media": ["assets/screenshot-en.png"],
   "requirements": {
     "paseo": ">=0.20.3"
+  },
+  "translations": {
+    "zh-CN": {
+      "name": "Paseo 桌宠",
+      "description": "把 Paseo agent 的状态显示在 Windows 原生桌宠上。"
+    }
   }
 }
