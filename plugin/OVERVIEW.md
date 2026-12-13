@@ -15,7 +15,7 @@ The plugin follows agent events on the Paseo daemon and posts a short summary to
 
 ## Capabilities
 
-- **啟動桌寵** (Launch pet) in the sidebar footer and the command palette starts `pets.exe` on the daemon host. A pet that is already running is not started again, and the pet keeps running when the plugin stops.
+- **Launch pet** in the sidebar footer and the command palette starts `pets.exe` on the daemon host. A pet that is already running is not started again, and the pet keeps running when the plugin stops.
 - When several agents are active, the main pet shows the most urgent state: waiting, then working, then the latest done or failed.
 - Quota: the pet can show provider usage in a speech bubble and play animations as usage grows.
 
@@ -34,4 +34,4 @@ The pet has optional features of its own that contact other services: chat throu
 
 - Windows only.
 - Only events after the plugin starts are tracked. Agents that were already running when the plugin reloaded appear after their next turn.
-- The plugin's sidebar and command labels are in Traditional Chinese.
+- The plugin's labels follow Paseo's language: English, Simplified Chinese or Traditional Chinese. The pet program's own menus and settings are in Traditional Chinese.
