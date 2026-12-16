@@ -46,14 +46,14 @@ func init() { ui.RegisterFont(huninnTTF, huninnFont) }
 var stickerCache = map[string]*ui.Bitmap{}
 
 func stickerBitmap(name string) *ui.Bitmap {
-	if !filepath.IsLocal(name) || filepath.Base(name) != name {
+	if !validStickerName(name) {
 		return nil
 	}
 	if b, ok := stickerCache[name]; ok {
 		return b
 	}
 	var b *ui.Bitmap
-	if data, err := os.ReadFile(filepath.Join(stickerDir(), name)); err == nil {
+	if data, err := os.ReadFile(filepath.Join(stickerDir(), filepath.FromSlash(name))); err == nil {
 		b, _ = ui.DecodeBitmap(data)
 	}
 	stickerCache[name] = b

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -33,7 +35,7 @@ type chatMsg struct {
 const (
 	maxChatLog      = 1000            // chat.json 最多留這麼多則
 	modelTimeout    = 2 * time.Minute // 模型這麼久沒回就放棄
-	maxStickers     = 60              // 提示裡最多列這麼多張圖
+	maxStickers     = 60              // 提示裡最多列這麼多個分類加圖檔
 	maxStickerLimit = 6               // 每則回覆可配的張數上限
 )
 
@@ -102,13 +104,11 @@ func (p *pet) ask(text string, manual bool) {
 	system := p.systemPrompt(murmur)
 	prompt := p.chatPrompt(text)
 	chat := p.cfg.Chat
-	var allowedImages []string
+	var allowedImages stickerSet
 	limit := min(max(chat.StickerLimit, 1), maxStickerLimit)
 	if chat.Stickers && !murmur {
 		allowedImages = listStickers()
-		if len(allowedImages) > 0 {
-			system += fmt.Sprintf("\n適合時可在回覆最後配表情圖，最多 %d 張，每張各用一個 [圖:檔名]。可選檔名：%s", min(limit, len(allowedImages)), strings.Join(allowedImages, "、"))
-		}
+		system += allowedImages.prompt(limit)
 	}
 
 	p.chatBusy = true
@@ -153,7 +153,7 @@ func (p *pet) ask(text string, manual bool) {
 				return
 			}
 			if !p.cfg.Chat.Stickers {
-				allowedImages = nil
+				allowedImages = stickerSet{}
 			}
 			reply, images := replyStickers(reply, allowedImages, min(limit, max(p.cfg.Chat.StickerLimit, 1)))
 			if reply == "" {
@@ -177,14 +177,14 @@ func (p *pet) ask(text string, manual bool) {
 	}()
 }
 
-func replyStickers(reply string, allowed []string, limit int) (string, []string) {
+// replyStickers 從回覆裡取出 [圖:…] 標記換成圖片：分類名稱隨機抽一張，檔名直接用。
+func replyStickers(reply string, set stickerSet, limit int) (string, []string) {
 	var images []string
 	for _, tag := range stickerTag.FindAllStringSubmatch(reply, -1) {
 		if len(images) == limit {
 			break
 		}
-		name := strings.TrimSpace(tag[1])
-		if slices.Contains(allowed, name) && !slices.Contains(images, name) {
+		if name := set.resolve(strings.TrimSpace(tag[1]), images); name != "" {
 			images = append(images, name)
 		}
 	}
@@ -276,18 +276,105 @@ func (p *pet) chatPrompt(text string) string {
 	return b.String()
 }
 
-func listStickers() []string {
-	entries, _ := os.ReadDir(stickerDir())
-	var names []string
-	for _, e := range entries {
-		if !e.IsDir() && slices.Contains(stickerExt, strings.ToLower(filepath.Ext(e.Name()))) {
-			names = append(names, e.Name())
-			if len(names) == maxStickers {
-				break
+// stickerSet 是這次可以配的圖：子資料夾是分類，模型挑分類後從裡面隨機抽一張；根目錄的圖直接用檔名挑。
+type stickerSet struct {
+	files []string            // stickers 根目錄的圖
+	cats  map[string][]string // 第一層子資料夾名稱 → 裡面（含更深層）所有圖的相對路徑
+}
+
+// prompt 是加在系統提示裡的配圖說明；沒有圖時是空字串。
+func (s stickerSet) prompt(limit int) string {
+	cats := slices.Sorted(maps.Keys(s.cats))
+	files := s.files
+	if len(cats)+len(files) == 0 {
+		return ""
+	}
+	// 太多時隨機抽一批，每次對話都不一樣，所有選項都有機會。
+	sample := func(list []string, n int) []string {
+		if len(list) <= n {
+			return list
+		}
+		list = slices.Clone(list)
+		rand.Shuffle(len(list), func(i, j int) { list[i], list[j] = list[j], list[i] })
+		list = list[:n]
+		slices.Sort(list)
+		return list
+	}
+	cats = sample(cats, maxStickers)
+	files = sample(files, maxStickers-len(cats))
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n適合時可在回覆最後配表情圖，最多 %d 張，每張各用一個 [圖:名稱]，名稱要完整照抄。", limit)
+	if len(cats) > 0 {
+		b.WriteString("可選分類（會從裡面隨機挑一張）：" + strings.Join(cats, "、") + "。")
+	}
+	if len(files) > 0 {
+		b.WriteString("可選圖檔：" + strings.Join(files, "、") + "。")
+	}
+	return b.String()
+}
+
+// resolve 把模型寫的名稱換成圖檔：分類就從裡面抽一張沒用過的，圖檔直接用；都不是就回空字串。
+func (s stickerSet) resolve(name string, used []string) string {
+	if list, ok := s.cats[name]; ok {
+		var left []string
+		for _, f := range list {
+			if !slices.Contains(used, f) {
+				left = append(left, f)
 			}
 		}
+		if len(left) == 0 {
+			return ""
+		}
+		return left[rand.IntN(len(left))]
 	}
-	return names
+	if slices.Contains(used, name) {
+		return ""
+	}
+	if slices.Contains(s.files, name) {
+		return name
+	}
+	// 模型偶爾直接寫分類裡的完整路徑，也接受。
+	if cat, _, ok := strings.Cut(name, "/"); ok && slices.Contains(s.cats[cat], name) {
+		return name
+	}
+	return ""
+}
+
+// listStickers 讀 stickers 資料夾：第一層子資料夾是分類（更深的子資料夾也算在裡面），根目錄的圖單獨列出。
+// 名稱是相對路徑、用 / 分隔，例如「開心/比讚.png」；點開頭的資料夾會跳過。
+func listStickers() stickerSet {
+	set := stickerSet{cats: map[string][]string{}}
+	root := stickerDir()
+	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != root && strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !slices.Contains(stickerExt, strings.ToLower(filepath.Ext(d.Name()))) {
+			return nil
+		}
+		if rel, err := filepath.Rel(root, path); err == nil {
+			if name := filepath.ToSlash(rel); validStickerName(name) {
+				if cat, _, ok := strings.Cut(name, "/"); ok {
+					set.cats[cat] = append(set.cats[cat], name)
+				} else {
+					set.files = append(set.files, name)
+				}
+			}
+		}
+		return nil
+	})
+	return set
+}
+
+// validStickerName：stickers 資料夾裡的相對路徑，不能跳出資料夾，也不能含 ] 或換行（會弄壞 [圖:…] 標記）。
+func validStickerName(name string) bool {
+	return fs.ValidPath(name) && name != "." && !strings.ContainsAny(name, "\\:]\n")
 }
 
 // callModel 依設定用命令列或 API 問模型。
