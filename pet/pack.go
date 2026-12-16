@@ -4,6 +4,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"slices"
+	"time"
 
 	"github.com/egoist/mygo"
 )
@@ -21,6 +22,31 @@ type herd struct {
 }
 
 var pack = &herd{agents: map[string]*pet{}, closed: map[string]bool{}}
+
+// 只有工作或等待確認能叫出小桌寵。重送結果時沿用原倒數，避免延長或重新開窗。
+func miniLifetime(st State, current *pet) (duration time.Duration, refresh bool) {
+	switch st {
+	case Working, Waiting:
+		return staleAfter, true
+	case Done, Failed:
+		if current == nil || st == current.reported {
+			return 0, false
+		}
+		if st == Done {
+			return 10 * time.Second, true
+		}
+		return 30 * time.Second, true
+	}
+	return 0, true
+}
+
+// 自動關閉不記入手動關閉清單，下次工作可重新出現。
+func (h *herd) closeAgent(id string) {
+	if p := h.agents[id]; p != nil {
+		delete(h.agents, id)
+		p.close()
+	}
+}
 
 // sync 依插件送來的 agent 清單開關小桌寵並更新各自狀態；清單沒有的（已歸檔）就關掉。
 // 狀態有變的 agent 會說一句台詞（剛啟動的第一次同步不說，免得一口氣念一堆）。
@@ -43,10 +69,9 @@ func (h *herd) sync(agents map[string]State) {
 	}
 	defer h.announceAgents(changed)
 
-	for id, p := range h.agents {
+	for id := range h.agents {
 		if _, ok := agents[id]; !ok {
-			delete(h.agents, id)
-			p.close()
+			h.closeAgent(id)
 		}
 	}
 	for id := range h.closed {
@@ -59,11 +84,20 @@ func (h *herd) sync(agents map[string]State) {
 			continue
 		}
 		p := h.agents[id]
+		lifetime, refresh := miniLifetime(st, p)
+		if !refresh {
+			continue
+		}
+		if lifetime == 0 {
+			h.closeAgent(id)
+			continue
+		}
 		if p == nil {
 			p = h.newMini()
 			p.agentID = id
 			h.agents[id] = p
 		}
+		p.expireAfter(lifetime, h.main.win.Update, func() { h.closeAgent(id) })
 		p.report(st)
 	}
 }

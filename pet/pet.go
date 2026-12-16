@@ -62,7 +62,7 @@ type pet struct {
 	reported State // 插件最後回報的狀態
 	settled  bool  // 完成／失敗動畫已播完
 	dragging bool
-	stale    *time.Timer
+	expiry   *time.Timer
 	grab     *grab   // 正在按住角色
 	flight   *flight // 甩出去還在飛
 	squash   *ui.Signal[squash]
@@ -131,7 +131,7 @@ func (p *pet) open(pos *mygo.Point, stateKey string) {
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title: "Pets", Width: p.lay.w, Height: p.lay.h, Position: pos,
 		Frameless: true, Transparent: true, AlwaysOnTop: p.cfg.AlwaysOnTop, SkipTaskbar: true,
-		Hidden: hidden,
+		Hidden:        hidden,
 		DisableResize: true, DisableShadow: true,
 		StateKey: stateKey,
 		Content:  ui.View(p.view),
@@ -157,27 +157,44 @@ func (p *pet) close() {
 		close(p.grab.done)
 		p.grab = nil
 	}
-	if p.stale != nil {
-		p.stale.Stop()
+	if p.expiry != nil {
+		p.expiry.Stop()
+		p.expiry = nil
 	}
 	if p.usageHide != nil {
 		p.usageHide.Stop()
 		p.usageHide = nil
 	}
 	p.noteSeq++ // 作廢還在等的語音計時
+	if player := p.clip.Peek(); player != nil {
+		p.clip.Set(nil)
+		player.Close()
+	}
 	if p.reply != nil {
 		p.reply.Close()
 	}
 	p.win.Close()
 }
 
+// expireAfter 在 UI 執行緒檢查計時器，避免已排隊的舊回呼關掉新工作。
+func (p *pet) expireAfter(d time.Duration, post func(func()), expire func()) {
+	if p.expiry != nil {
+		p.expiry.Stop()
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(d, func() {
+		post(func() {
+			if p.expiry == timer {
+				p.expiry = nil
+				expire()
+			}
+		})
+	})
+	p.expiry = timer
+}
+
 // report 套用插件送來的狀態（在 UI 執行緒呼叫）。
 func (p *pet) report(st State) {
-	if p.stale != nil {
-		p.stale.Stop()
-	}
-	p.stale = time.AfterFunc(staleAfter, func() { p.win.Update(func() { p.report(Idle) }) })
-
 	if st == p.reported {
 		return // 定期同步，不重播
 	}
@@ -524,7 +541,11 @@ func (p *pet) clipView(c *ui.Context) {
 	}
 	ui.Effect(func() {
 		if cp.Ended() {
-			c.Post(p.onEnded)
+			c.Post(func() {
+				if p.clip.Peek() == cp { // 關窗或換片後，忽略上一段的結束通知
+					p.onEnded()
+				}
+			})
 		}
 	})
 	sq := p.squash.Get()

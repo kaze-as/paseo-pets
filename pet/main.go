@@ -69,6 +69,7 @@ func main() {
 					p.usage.Set(u)
 				}
 				prev := p.reported
+				p.expireAfter(staleAfter, p.win.Update, func() { p.report(Idle) })
 				p.report(s)
 				if agents == nil && s != prev {
 					p.announceState(s) // 舊版插件沒有 agent 清單，由主桌寵自己說
