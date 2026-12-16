@@ -4,6 +4,8 @@ Shows the state of your Paseo agents on a native Windows desktop pet. The pet ch
 
 ## How it works
 
+Each running provider subagent gets its own small pet. While they run, the parent pet only appears if it needs your confirmation. Completed pets stay for 10 seconds and failed pets for 30 seconds.
+
 The plugin follows agent events on the Paseo daemon and posts a short summary to the pet at `http://127.0.0.1:47321`. If the pet is not running, the plugin does nothing and agents run as usual. Background agents are ignored.
 
 ## Setup

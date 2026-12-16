@@ -62,22 +62,49 @@ export default function contribute(server: PluginServerContext) {
     queue = queue.then(post);
   }
 
+  let children: ReturnType<Paseo["observeEvents"]> | undefined;
+  function connect(api: Paseo) {
+    paseo ??= api;
+    if (children || stopped) return;
+    const stream = api.observeEvents(["agent.provider_subagents.update"]);
+    children = stream;
+    stream.subscribe({
+      snapshot() {},
+      update(message) {
+        if (stopped || message.type !== "agent.provider_subagents.update") return;
+        const event = message.payload;
+        if (event.kind === "upsert") {
+          const { parentAgentId, id, status } = event.subagent;
+          if (tracker.subagent(parentAgentId, id, status)) send();
+        } else if (event.kind === "remove") {
+          if (tracker.subagent(event.parentAgentId, event.subagentId, "canceled")) send();
+        }
+      },
+    });
+    void stream.ready.catch((error) => {
+      console.error("無法訂閱子代理狀態", error);
+      if (children === stream) children = undefined;
+      void stream.release().catch(() => {});
+    });
+  }
+
   const offs = [
     server.addHook("agent.turn.before", async ({ agent }, ctx) => {
-      paseo ??= ctx?.paseo;
+      connect(ctx.paseo);
       if (agent.background) return;
       tracker.turnStarted(agent.id);
       send();
     }),
     server.addHook("agent.turn.after", async ({ agent, outcome }, ctx) => {
-      paseo ??= ctx?.paseo;
+      connect(ctx.paseo);
       if (Date.now() - usageAt > USAGE_AFTER_TURN_MS) usageAt = 0;
       if (agent.background) return;
       tracker.turnEnded(agent.id, outcome.kind);
       send();
     }),
-    server.addHook("agent.permission.before", async ({ agent, request }) => {
+    server.addHook("agent.permission.before", async ({ agent, request }, ctx) => {
       if (agent.background) return;
+      connect(ctx.paseo);
       tracker.permissionAsked(agent.id, request.id);
       send();
     }),
@@ -86,7 +113,7 @@ export default function contribute(server: PluginServerContext) {
       send();
     }),
     server.addHook("agent.create.after", async ({ agent }, ctx) => {
-      paseo ??= ctx?.paseo;
+      connect(ctx.paseo);
       if (agent.background) return;
       tracker.seen(agent.id);
       send();
@@ -103,7 +130,7 @@ export default function contribute(server: PluginServerContext) {
 
   // Paseo 裡按「啟動桌寵」：已經開著就不重開；剛開的等它開始監聽後立刻補送目前狀態。
   server.handle(launchRpc, async (_input, ctx) => {
-    paseo ??= ctx?.paseo;
+    connect(ctx.paseo);
     const path = petExe();
     if (await push()) return { status: "running" as const, path };
     if (!startPet(path)) {
@@ -121,9 +148,10 @@ export default function contribute(server: PluginServerContext) {
 
   send();
 
-  return () => {
+  return async () => {
     stopped = true;
     clearTimeout(timer);
     for (const off of offs) off();
+    await children?.release();
   };
 }
